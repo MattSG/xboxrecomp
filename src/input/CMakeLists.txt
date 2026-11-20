@@ -25,10 +25,18 @@ if(WIN32)
     target_link_libraries(xbox_input PUBLIC platform
         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>)
 else()
-    find_package(SDL2 REQUIRED)
-    # The SDL window's key and focus events into that table.
-    target_sources(xbox_input PRIVATE keyboard_sdl.c)
-    target_link_libraries(xbox_input PUBLIC platform SDL2::SDL2)
+    # The SDL2 window's key and focus events into that table. An embedding
+    # project whose own window feeds the key table (an SDL3 host, say) sets
+    # XBOXRECOMP_INPUT_SDL2=OFF: no SDL2 is then required or linked, which
+    # would otherwise clash with its SDL.
+    option(XBOXRECOMP_INPUT_SDL2 "POSIX: feed the key table from an SDL2 window (keyboard_sdl.c)" ON)
+    if(XBOXRECOMP_INPUT_SDL2)
+        find_package(SDL2 REQUIRED)
+        target_sources(xbox_input PRIVATE keyboard_sdl.c)
+        target_link_libraries(xbox_input PUBLIC platform SDL2::SDL2)
+    else()
+        target_link_libraries(xbox_input PUBLIC platform)
+    endif()
 endif()
 
 if(MSVC)

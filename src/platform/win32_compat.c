@@ -3751,6 +3751,9 @@ int strcpy_s(char *dst, size_t size, const char *src)
 #endif /* !_WIN32 */
 
 #if !defined(_WIN32)
+/* The cap on w32_raise_fd_limit (dropped from 325fb535 in the v0.17 rebase). */
+#define W32_FD_LIMIT_CAP 65536
+
 int w32_raise_fd_limit(unsigned long long *before, unsigned long long *after)
 {
     struct rlimit rl;
