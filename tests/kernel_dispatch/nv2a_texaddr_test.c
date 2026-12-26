@@ -35,6 +35,9 @@ void xbox_Nv2aSemaphoreRelease(uint32_t dma_context, uint32_t semaphore_offset, 
 { released_dma = dma_context; released_offset = semaphore_offset; (void)value; release_count++; }
 static unsigned native_nops;
 void xbox_Nv2aNop(uint32_t param) { (void)param; native_nops++; }
+/* The software-method trap: off here. */
+int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
+int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
 void nv2a_vsh_set_load_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_load_slot"); }
 void nv2a_vsh_program_word(uint32_t word) { (void)word; STUB_HIT("nv2a_vsh_program_word"); }
 void nv2a_vsh_set_start_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_start_slot"); }

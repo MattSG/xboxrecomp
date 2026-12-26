@@ -501,6 +501,11 @@ volatile LONG xbox_PhyLinkUp = 1;
 ULONG __stdcall xbox_PhyGetLinkState(BOOLEAN Verify)
 {
     (void)Verify;
+    /* RECOMP_ETH_LINK=0: no cable. With a link and no NIC model behind it,
+     * XNet's DHCP waits out its timeouts. */
+    const char *e = getenv("RECOMP_ETH_LINK");
+    if (e && e[0] == '0')
+        return 0;
     /* Link up, 100 Mbps, full duplex: XNET_ETHERNET_LINK_ACTIVE |
      * _100MBPS | _FULL_DUPLEX, the bits the kernel reads off the PHY. */
     return xbox_PhyLinkUp ? 0x01 | 0x02 | 0x08 : 0;
