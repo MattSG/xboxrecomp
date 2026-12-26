@@ -2,6 +2,7 @@
  * the whole block, which XAPI reads in one query -- agrees with the single
  * queries. */
 #include "kernel.h"
+#include "../kernel_test_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,10 @@
 /* This settings-only test must never dispatch guest code. */
 void *recomp_lookup(ULONG address) { (void)address; abort(); }
 void *recomp_lookup_manual(ULONG address) { (void)address; abort(); }
+
+/* The defaults of an empty save folder, not whatever this user's holds. */
+static char s_save[MAX_PATH];
+static void remove_save(void) { xt_remove_tree(s_save); }
 
 static LONG host_bias(void)
 {
@@ -37,9 +42,14 @@ int main(int argc, char **argv)
 {
     uint8_t blk[256];
     ULONG expected_video, type = 0, len = 0, v;
-    LONG bias = (LONG)query(XC_TIMEZONE_BIAS);
+    LONG bias;
     char *end;
     size_t i;
+
+    if (!xt_make_temp_dir(s_save, sizeof s_save)) return 2;
+    atexit(remove_save);
+    xbox_path_init(".", s_save);
+    bias = (LONG)query(XC_TIMEZONE_BIAS);
 
     if (argc != 2) {
         fprintf(stderr, "expected the XC_VIDEO flags\n");

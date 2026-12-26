@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "../kernel_test_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,18 +28,17 @@ static NTSTATUS open_path(const char *xbox_path, ULONG options)
 
 int main(void)
 {
-    char root[MAX_PATH], dir[MAX_PATH], sub[MAX_PATH];
+    char dir[MAX_PATH], sub[MAX_PATH], save[MAX_PATH];
     int ok = 1;
-    GetTempPathA(MAX_PATH, root);
-    sprintf(dir, "%sxrecomp-bare-cdrom0-%lu", root, GetCurrentProcessId());
-    sprintf(sub, "%s\\SaveSlot", dir);
-    if (!CreateDirectoryA(dir, NULL) || !CreateDirectoryA(sub, NULL)) return 10;
-    xbox_path_init(dir, NULL);
+    if (!xt_make_temp_dir(dir, sizeof dir) || !xt_make_temp_dir(save, sizeof save)) return 10;
+    xt_join(sub, sizeof sub, dir, "SaveSlot");
+    if (!xt_make_dir(sub)) return 10;
+    xbox_path_init(dir, save);
 
     /* The bare device is the game directory, as the bare partitions are. */
     if (open_path("\\Device\\CdRom0", XBOX_FILE_DIRECTORY_FILE) != 0) { puts("FAIL bare CdRom0"); ok = 0; }
 
-    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+    xt_remove_tree(dir); xt_remove_tree(save);
     if (!ok) return 1;
     puts("PASS: bare CdRom0 device opens as the game directory");
     return 0;

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "kernel.h"
+#include "../kernel_test_host.h"
 #include <dirent.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -175,7 +176,8 @@ int main(void)
 {
     char root[] = "/tmp/kernel-directory-posix-XXXXXX";
     char path[512];
-    if (!mkdtemp(root)) { perror("mkdtemp"); return 2; }
+    char save_root[] = "/tmp/kernel-directory-save-XXXXXX";
+    if (!mkdtemp(root) || !mkdtemp(save_root)) { perror("mkdtemp"); return 2; }
     snprintf(path, sizeof(path), "%s/alpha.txt", root);
     FILE *file = fopen(path, "wb");
     if (!file) { perror("fopen alpha"); return 2; }
@@ -188,7 +190,7 @@ int main(void)
     snprintf(missing_path, sizeof(missing_path), "%s/missing-link", root);
     if (symlink("absent-target", missing_path) != 0) { perror("symlink missing"); return 2; }
 
-    xbox_path_init(root, NULL);
+    xbox_path_init(root, save_root);
     XBOX_ANSI_STRING directory_name = { .Buffer = "D:\\", .Length = 3, .MaximumLength = 4 };
     XBOX_OBJECT_ATTRIBUTES attributes = {0};
     XBOX_IO_STATUS_BLOCK ios = {0};
@@ -278,6 +280,7 @@ int main(void)
     snprintf(path, sizeof(path), "%s/alpha.txt", root); unlink(path);
     unlink(missing_path);
     rmdir(root);
+    xt_remove_tree(save_root);
     puts("PASS: POSIX directory query guards short buffers, truncates names safely, retries and serializes concurrent searches");
     return 0;
 }

@@ -111,6 +111,7 @@ int xbox_wma_decode_file(const char *path, XboxWmaPcm *out)
     for (;;) {
         int r = av_read_frame(fmt, pkt);
         if (r < 0) {
+            if (r != AVERROR_EOF) goto done;        /* a read error is not the end */
             avcodec_send_packet(codec, NULL);       /* flush the decoder */
         } else if (pkt->stream_index != stream) {
             av_packet_unref(pkt);

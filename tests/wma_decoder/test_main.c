@@ -1,42 +1,23 @@
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "wma_decoder.h"
 
-#if defined(_WIN32)
-#define COBJMACROS
-#include <windows.h>
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
+#include <libavformat/avformat.h>
 
 static int inject_read_error;
 static int read_count;
-static DWORD first_sample_bytes;
 
-static HRESULT read_sample(IMFSourceReader *reader, DWORD stream, DWORD control,
-                           DWORD *actual, DWORD *flags, LONGLONG *timestamp,
-                           IMFSample **sample)
+static int read_frame(AVFormatContext *fmt, AVPacket *pkt)
 {
-    HRESULT hr;
-    if (inject_read_error && ++read_count > 2)
-        return E_UNEXPECTED;
-    hr = IMFSourceReader_ReadSample(reader, stream, control, actual, flags,
-                                   timestamp, sample);
-    if (inject_read_error && SUCCEEDED(hr)) {
-        if (read_count == 1 && *sample)
-            IMFSample_GetTotalLength(*sample, &first_sample_bytes);
-        if (read_count == 2)
-            *flags |= MF_SOURCE_READERF_ERROR;
-    }
-    return hr;
+    if (inject_read_error && ++read_count == 3) return AVERROR(EIO);
+    return av_read_frame(fmt, pkt);
 }
 
-/* Keep the real decoder and Media Foundation; inject only a read status flag. */
-#undef IMFSourceReader_ReadSample
-#define IMFSourceReader_ReadSample read_sample
-#endif
+/* Keep the real decoder and FFmpeg; inject only a read error. */
+#define av_read_frame read_frame
 #include "../../src/audio/wma_decoder.c"
 
 static int is_cleared(const XboxWmaPcm *pcm)
@@ -80,7 +61,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-#if defined(_WIN32)
     if (argc != 2 || xbox_wma_decode_file(argv[1], &pcm) != 0) {
         fprintf(stderr, "fixture did not decode\n");
         return 1;
@@ -105,14 +85,10 @@ int main(int argc, char **argv)
 
     inject_read_error = 1;
     if (xbox_wma_decode_file(argv[1], &pcm) != -1 || !is_cleared(&pcm) ||
-        read_count != 2 || first_sample_bytes == 0) {
+        read_count != 3) {
         fprintf(stderr, "read error did not stop decoding and clear partial PCM\n");
         xbox_wma_pcm_free(&pcm);
         return 1;
     }
-#else
-    (void)argc;
-    (void)argv;
-#endif
     return 0;
 }

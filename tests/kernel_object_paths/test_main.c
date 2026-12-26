@@ -19,12 +19,9 @@ int main(void) {
     char path[MAX_PATH], child[MAX_PATH];
     if(!xt_make_temp_dir(path,sizeof path)) return 10;
     xt_join(child,sizeof child,path,"SaveSlot"); xt_make_dir(child);
-#if !defined(_WIN32)
-    /* The default save root goes in a sibling directory, outside the search. */
+    /* The save root goes in a sibling directory, outside the search. */
     char save_root[MAX_PATH];
     if(!xt_make_temp_dir(save_root,sizeof save_root)) return 10;
-    setenv("XDG_DATA_HOME", save_root, 1);
-#endif
     HANDLE h=CreateFileA(path,FILE_LIST_DIRECTORY,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,NULL);
     if(h==INVALID_HANDLE_VALUE) return 11;
 #if defined(_WIN32)   /* Windows kernel handles fit a guest word; compat objects need not */
@@ -40,7 +37,7 @@ int main(void) {
     int ok=1;
     /* XFindFirstFile shortens ANSI_STRING.Length to exclude its wildcard,
      * without inserting a NUL at the new end of the directory name. */
-    xbox_path_init(path,NULL);
+    xbox_path_init(path,save_root);
     *(uint32_t *)(mem+0x40000)=0;
     *(uint32_t *)(mem+0x40004)=0x40100;
     *(uint32_t *)(mem+0x40008)=0;
@@ -87,12 +84,8 @@ int main(void) {
         if(g_eax || g_esp!=0x20008) ok=0;
     }
     CloseHandle(h);
-#if defined(_WIN32)
-    xt_remove_dir(child); xt_remove_dir(path);
-#else
     xt_remove_tree(path);
     xt_remove_tree(save_root);
-#endif
     VirtualFree(mem,0,MEM_RELEASE);
     if(!ok) return 1;
     puts("PASS: counted object names, relative save opens, deletion, and Xbox stack cleanup"); return 0;
