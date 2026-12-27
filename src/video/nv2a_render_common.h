@@ -70,8 +70,32 @@ typedef struct {
     float dst_rect[4], src_uv[4], src_size[4];
     float ovl_out[4], ovl_walk[4], ovl_in[4];
     uint32_t ovl_flags[4];
-    float force_alpha[4];
+    float force_alpha[4];        /* alpha (< 0: the source's), then the picture settings */
 } PresentConsts;
+
+/* A percentage from the environment, as a fraction clamped to [lo, hi]. */
+static float env_percent(const char *name, float lo, float hi, float def)
+{
+    const char *e = getenv(name);
+    float v;
+    if (!e || sscanf(e, "%f", &v) != 1 || !(v >= lo && v <= hi)) return def / 100.0f;
+    return v / 100.0f;
+}
+
+/* The final image's picture settings: RECOMP_SHARPEN 0..100 (0 off),
+ * RECOMP_BRIGHTNESS 50..200 and RECOMP_SATURATION 0..200 (100 unchanged). */
+static void nv2a_present_picture(PresentConsts *pc)
+{
+    static float v[3];
+    static int read;
+    if (!read) {
+        v[0] = env_percent("RECOMP_SHARPEN", 0, 100, 0);
+        v[1] = env_percent("RECOMP_BRIGHTNESS", 50, 200, 100) - 1.0f;
+        v[2] = env_percent("RECOMP_SATURATION", 0, 200, 100) - 1.0f;
+        read = 1;
+    }
+    memcpy(&pc->force_alpha[1], v, sizeof v);
+}
 
 static uint32_t surface_color_bpp(uint32_t fmt)
 {

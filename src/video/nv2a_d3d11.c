@@ -3793,6 +3793,7 @@ static void composite(ID3D11RenderTargetView *rtv, UINT w, UINT h, Surface *s,
     pc->src_size[0] = (float)s->w; pc->src_size[1] = (float)s->h;
     pc->src_size[2] = (float)s->iw; pc->src_size[3] = (float)s->ih;
     pc->force_alpha[0] = 1.0f;
+    nv2a_present_picture(pc);
     if (pc->ovl_flags[0] && s->sx > s->sy * 1.001f) {
         pc->ovl_in[2] = s->sx / s->sy;
         pc->ovl_in[3] = (float)s->w * 0.5f;
