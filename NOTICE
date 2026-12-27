@@ -1,8 +1,9 @@
 xboxrecomp — third-party attribution
 ====================================
 
-xboxrecomp is MIT licensed (see LICENSE). The components listed below are
-not, and are included here under their original licences with their original
+xboxrecomp is MIT licensed (see LICENSE); changes made in this fork after commit
+0ffd4968 are GPL-3.0-only with additional terms (see ADDITIONAL-TERMS.md).
+The components listed below are neither, and are included here under their original licences with their original
 copyright intact. They are other people's work and are credited as such.
 
 

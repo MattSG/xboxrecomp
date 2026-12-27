@@ -196,7 +196,7 @@ the file, or just say so on the issue.
 
 ## License
 
-This project is licensed under the **MIT License**. By submitting a contribution, you agree that your work will be released under the same license.
+Contributions to this fork are licensed under **GPL-3.0-only with the [additional terms](ADDITIONAL-TERMS.md)**; by submitting one, you agree to that. To have a change under MIT, send it to [upstream](https://github.com/sp00nznet/xboxrecomp), which this fork picks up.
 
 The exception is the xemu-derived code under `src/apu/` and
 `src/nv2a/nv2a_regs.h`, which is LGPL-2.1-or-later and stays that way — see

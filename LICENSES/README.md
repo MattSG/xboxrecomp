@@ -10,3 +10,7 @@ and remaining the copyright of espes, Jannik Vogel and Matt Borgerson.
 
 Shipping the verbatim text alongside those files is an LGPL requirement, not
 a courtesy.
+
+`GPL-3.0.txt` is the verbatim GNU General Public License v3, from
+<https://www.gnu.org/licenses/gpl-3.0.txt>. It applies to the changes made in this
+fork, as `ADDITIONAL-TERMS.md` says.

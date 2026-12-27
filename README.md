@@ -562,19 +562,27 @@ A: C is portable, debuggable, and the compiler optimizes it for you. You can rea
 
 ## License
 
-**MIT** — see [LICENSE](LICENSE). Third-party components keep their original
-licence:
+**This fork: [GPL-3.0-only](LICENSES/GPL-3.0.txt) with
+[additional terms](ADDITIONAL-TERMS.md)** for changes made here after `0ffd4968`: a copy or
+fork must credit this one where readers see it, say what it changed and share its source.
+Please send improvements back as pull requests.
+
+Upstream's code and earlier versions of this fork: **MIT** — see [LICENSE](LICENSE).
+Third-party components keep their original licence:
 
 | Component | Licence | Copyright |
 |---|---|---|
 | the MCPX APU sources in `src/apu/` | LGPL-2.1-or-later | espes; Jannik Vogel; Matt Borgerson |
 | `src/nv2a/nv2a_regs.h` | LGPL-2.1-or-later | espes; Jannik Vogel |
+| `src/apu/dsp/` (this fork only) | GPL-2.0-or-later; DMA files LGPL | see its [PROVENANCE.md](src/apu/dsp/PROVENANCE.md) |
+| changes in this fork after `0ffd4968` | GPL-3.0-only, additional terms | Matt Graham and contributors |
 | everything else | MIT | sp00nz and contributors |
 
 The APU and the NV2A register definitions were extracted from
 [xemu](https://github.com/xemu-project/xemu) and are that project's work, not
 ours. LGPL-2.1 expressly permits linking them from MIT or proprietary code, so
-a recompiled game is unaffected; what it asks is that the notices stay, the
+a recompiled game is unaffected by those files (the GPL parts of this fork do put it on
+GPL terms); what it asks is that the notices stay, the
 source stays available, and users can relink against a modified library.
 [LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt) is the verbatim licence text —
 shipping it alongside those files is a requirement, not a courtesy.
