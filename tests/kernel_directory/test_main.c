@@ -182,20 +182,17 @@ int main(void) {
     xt_join(child,sizeof child,path,"SaveSlot"); xt_make_dir(child);
     char overflow_child[MAX_PATH];
     xt_join(overflow_child,sizeof overflow_child,path,"Overflow9"); xt_make_dir(overflow_child);
-#if !defined(_WIN32)
-    /* The default save root and its partition images go in a sibling directory,
+    /* The save root and its partition images go in a sibling directory,
      * so the searched directory holds only the entries this test creates. */
     char save_root[MAX_PATH];
     if(!xt_make_temp_dir(save_root,sizeof save_root)) return 10;
-    setenv("XDG_DATA_HOME", save_root, 1);
-#endif
     mem=VirtualAlloc(NULL,16*1024*1024,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE); if(!mem) return 12;
     g_xbox_mem_offset=(ptrdiff_t)mem;
     *(uint32_t *)(mem+0x10000)=0x800000CF;
     *(uint32_t *)(mem+0x10004)=0x800000BB;
     *(uint32_t *)(mem+0x10008)=0x8000012D;
     *(uint32_t *)(mem+0x1000C)=0x800000CA;
-    xbox_path_init(path,NULL);
+    xbox_path_init(path,save_root);
     xbox_kernel_set_thunk_address(0x10000,4); xbox_kernel_bridge_init();
     query=recomp_lookup_kernel(*(uint32_t *)(mem+0x10000));
     close_guest=recomp_lookup_kernel(*(uint32_t *)(mem+0x10004));
@@ -234,12 +231,8 @@ int main(void) {
     h=guest_open();
     if(ok) ok=active_searches()==0 && invoke(h,"Save*",0,1) && g_eax==0;
     if(h!=INVALID_HANDLE_VALUE) guest_close(h);
-#if defined(_WIN32)
-    xt_remove_dir(overflow_child); xt_remove_dir(child); xt_remove_dir(path);
-#else
     xt_remove_tree(path);
     xt_remove_tree(save_root);
-#endif
     VirtualFree(mem,0,MEM_RELEASE);
     if(!ok) return 1;
     puts("PASS: directory ABI/filter/restart/status, guest/direct close, 144 slot-reuse cycles and fresh searches"); return 0;

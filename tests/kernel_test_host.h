@@ -40,6 +40,27 @@ static inline BOOL xt_path_exists(const char *path)
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* Removes a directory tree the test created. */
+static inline void xt_remove_tree(const char *dir)
+{
+    char path[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    snprintf(path, sizeof path, "%s\\*", dir);
+    h = FindFirstFileA(path, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+            snprintf(path, sizeof path, "%s\\%s", dir, fd.cFileName);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileA(path);
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryA(path);
+            else xt_remove_tree(path);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(dir);
+}
+
 #else  /* POSIX */
 
 #include <dirent.h>
@@ -89,8 +110,7 @@ static int xt_remove_entry(const char *path, const struct stat *st, int flag,
     return remove(path);
 }
 
-/* Removes a directory tree the test created. POSIX only; Windows tests keep
- * their explicit cleanup. */
+/* Removes a directory tree the test created. */
 #ifndef FTW_PHYS
 #define FTW_PHYS  1   /* glibc values; <ftw.h> hides them under strict modes */
 #endif

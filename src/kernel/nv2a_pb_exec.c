@@ -3366,6 +3366,7 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
     s_pool.pending = n - 1;
     for (k = 0; k < n - 1; k++)
         SetEvent(s_pool.start[k]);
+    int ran = 1;                 /* the caller always does its own share */
     {
         XfCount mine = {0, 0, 0};
         xf_rows_owned(T, ntris, n - 1, n, &mine);
@@ -3382,7 +3383,9 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
         total->zpass += s_pool.cnt[k].zpass;
         if ((s_pool.cnt[k].pixel_max & 0x00FFFFFFu) > (total->pixel_max & 0x00FFFFFFu))
             total->pixel_max = s_pool.cnt[k].pixel_max;
+        if (s_pool.cnt[k].pixels) ran++;
     }
+    s_raster_last_workers = ran;
 }
 #else
 /* The same pool on pthreads. One mutex and two conditions rather than a

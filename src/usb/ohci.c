@@ -183,6 +183,7 @@ static int s_device_hc;
  * 1-4). Which slot XAPI gives a pad is decided by its port: see OHCI_PORTS. */
 static unsigned s_ndp = OHCI_PORTS;
 static int s_npads = 1;          /* RECOMP_USB_PADS */
+static int s_pads_auto;          /* plug pad n only once host port n has one */
 static int s_enabled;
 static int s_trace;
 
@@ -1075,10 +1076,16 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         /* More pads, one at a time: each arrives after the previous one is
          * configured, on the next port, so the driver enumerates them in
          * turn and there is only ever one device at the default address.
-         * RECOMP_USB_PADS sets how many (1-4). */
+         * RECOMP_USB_PADS sets how many (1-4), or "auto": as many as the
+         * host has, whenever they turn up. */
         if (plugged && s_plugged_pads < s_npads
             && usb_gamepad_configured(s_plugged_pads - 1)) {
-            if (++settle > 50) {                 /* ~1 s after the last */
+            if (++settle <= 50) {                /* ~1 s after the last */
+            } else if (s_pads_auto
+                       && xbox_InputHostPad((uint32_t)s_plugged_pads, NULL, NULL,
+                                            NULL, NULL, NULL, NULL, NULL) != 0) {
+                settle = 0;                      /* none there yet: ask again later */
+            } else {
                 unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
                 hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
                 hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
@@ -1290,6 +1297,8 @@ void xbox_OhciInit(void)
         }
         if (padspec) {
             int n = atoi(padspec);
+            s_pads_auto = strcmp(padspec, "auto") == 0;
+            if (s_pads_auto) n = USB_GAMEPAD_MAX;
             if (n >= 1 && n <= USB_GAMEPAD_MAX) s_npads = n;
         }
         if ((unsigned)s_npads > s_ndp)

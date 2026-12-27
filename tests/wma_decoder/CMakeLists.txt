@@ -4,14 +4,9 @@ set(CMAKE_C_STANDARD 11)
 
 add_executable(wma_decoder_test test_main.c)
 target_include_directories(wma_decoder_test PRIVATE ../../src/audio)
-if(WIN32)
-    target_link_libraries(wma_decoder_test PRIVATE mfplat mfreadwrite mfuuid mf ole32)
-else()
-    # wma_decoder.c decodes through FFmpeg off Windows.
-    list(APPEND CMAKE_MODULE_PATH ../../cmake)
-    include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/xbox_ffmpeg.cmake)
-    target_link_libraries(wma_decoder_test PRIVATE xbox::ffmpeg)
-endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/xbox_ffmpeg.cmake)
+target_link_libraries(wma_decoder_test PRIVATE xbox::ffmpeg)
+xbox_copy_ffmpeg(wma_decoder_test)
 
 enable_testing()
 add_test(NAME wma_decoder_test COMMAND wma_decoder_test
