@@ -55,6 +55,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param);
+extern int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n);
 
 static int s_fail;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
@@ -101,6 +102,37 @@ int main(void)
             CHECK(a[k] == b[k]);
             CHECK(a[k] == 1.0f + (float)(r * 4 + k));
         }
+    }
+
+    /* The same uploads as runs, unaligned and over two calls; a run that
+     * changes nothing leaves the version alone. */
+    {
+        uint32_t w[48], before, after, start;
+        for (k = 0; k < 48; k++) w[k] = f2u(7.0f + (float)k);
+        nv2a_pb_exec_method(0, 0x1EA4, 60);
+        CHECK(nv2a_pb_exec_run(0x0B80, w, 7));
+        CHECK(nv2a_pb_exec_run(0x0B80, w + 7, 25));
+        CHECK(nv2a_pb_exec_run(0x0B80, w + 32, 16));
+        for (k = 0; k < 48; k++) CHECK(nv2a_vsh_constant(60 + k / 4)[k % 4] == 7.0f + (float)k);
+        nv2a_vsh_constants(&before);
+        nv2a_pb_exec_method(0, 0x1EA4, 60);
+        CHECK(nv2a_pb_exec_run(0x0B80, w, 32));
+        nv2a_vsh_constants(&after);
+        CHECK(before == after);
+        nv2a_pb_exec_method(0, 0x1EA4, 60);
+        w[3] ^= 1;
+        CHECK(nv2a_pb_exec_run(0x0B80, w, 32));
+        nv2a_vsh_constants(&after);
+        CHECK(before != after);
+        CHECK(!nv2a_pb_exec_run(0x0BF0, w, 5));         /* leaves the block */
+
+        nv2a_pb_exec_method(0, 0x1E9C, 4);              /* _PROGRAM_LOAD */
+        CHECK(nv2a_pb_exec_run(0x0B00, w, 32));
+        CHECK(!memcmp(nv2a_vsh_program(&start, &before)[4], w, 32 * 4));
+        nv2a_pb_exec_method(0, 0x1E9C, 4);
+        CHECK(nv2a_pb_exec_run(0x0B00, w, 32));
+        nv2a_vsh_program(&start, &after);
+        CHECK(before == after);
     }
 
     /* Timing: 20 million constant words each way, in 32-word runs from

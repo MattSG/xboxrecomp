@@ -37,6 +37,9 @@ void nv2a_vsh_program_word(uint32_t word);            /* _PROGRAM(i)        */
 void nv2a_vsh_set_start_slot(uint32_t slot);          /* _PROGRAM_START     */
 void nv2a_vsh_set_constant_load(uint32_t index);      /* _CONSTANT_LOAD     */
 void nv2a_vsh_constant_word(uint32_t word);           /* _CONSTANT(i)       */
+/* n words of either at once; the versions stay when the words change nothing. */
+void nv2a_vsh_program_words(const uint32_t *p, uint32_t n);
+void nv2a_vsh_constant_words(const uint32_t *p, uint32_t n);
 size_t nv2a_vsh_state_size(void);
 void nv2a_vsh_state_save(void *out);
 void nv2a_vsh_state_restore(const void *in);

@@ -120,6 +120,43 @@ void nv2a_vsh_constant_word(uint32_t word)
     }
 }
 
+/* Uploads as runs. Titles send the same program and constants again for draw
+ * after draw: a run that leaves the memory as it was does not count as a
+ * change, so the decoded program and a back end's copies stay good. */
+void nv2a_vsh_program_words(const uint32_t *p, uint32_t n)
+{
+    uint32_t at = s_load_slot * 4 + s_load_word;
+
+    if (s_load_slot < NV2A_VSH_SLOTS && n <= NV2A_VSH_SLOTS * 4 - at) {
+        if (memcmp(&s_program[0][0] + at, p, n * 4)) {
+            memcpy(&s_program[0][0] + at, p, n * 4);
+            s_program_version++;
+            s_program_revision++;
+        }
+        s_load_slot = (at + n) / 4;
+        s_load_word = (at + n) % 4;
+        return;
+    }
+    while (n--) nv2a_vsh_program_word(*p++);
+}
+
+void nv2a_vsh_constant_words(const uint32_t *p, uint32_t n)
+{
+    uint32_t at = s_const_load * 4 + s_const_word;
+
+    if (!vsh_dump_enabled() && s_const_load < NV2A_VSH_CONSTANTS
+            && n <= NV2A_VSH_CONSTANTS * 4 - at) {
+        if (memcmp(&s_const[0][0] + at, p, n * 4)) {
+            memcpy(&s_const[0][0] + at, p, n * 4);
+            s_const_version++;
+        }
+        s_const_load = (at + n) / 4;
+        s_const_word = (at + n) % 4;
+        return;
+    }
+    while (n--) nv2a_vsh_constant_word(*p++);
+}
+
 /* Everything uploaded, for a caller that runs another frame in between
  * and must hand back the one in progress as it was. */
 typedef struct {
