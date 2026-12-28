@@ -91,6 +91,22 @@ static bool apu_decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_wri
     return false;
 }
 
+/* What the title actually asks the APU for: the register traffic that
+ * precedes a wait says what the title is waiting for. Read once: every
+ * access passes here. */
+static void apu_mmio_trace(int is_write, uint32_t mmio_offset, bool ok)
+{
+    static int trace = -1;
+    static unsigned n;
+
+    if (trace < 0)
+        trace = apu_env_on("RECOMP_APU_TRACE");
+    if (trace && n++ < 400)
+        fprintf(stderr, "  [APUMMIO] %s 0x%05X = %08X%s\n",
+                is_write ? "write" : "read ", mmio_offset,
+                (uint32_t)g_apu_mmio_last, ok ? "" : "  (decode failed)");
+}
+
 /* ============================================================
  * Public API (called from VEH in main.c)
  * ============================================================ */
@@ -99,25 +115,11 @@ bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
                           uint32_t fault_xbox_va, int is_write)
 {
     uint32_t mmio_offset = fault_xbox_va - APU_MMIO_BASE;
-    static int trace = -1;
     bool ok;
 
     g_apu_mmio_last = 0;
     ok = apu_decode_and_handle(ctx, mmio_offset, is_write);
-
-    /* What the title actually asks the APU for: the register traffic that
-     * precedes a wait says what the title is waiting for. Read once: every
-     * access passes here. */
-    if (trace < 0)
-        trace = apu_env_on("RECOMP_APU_TRACE");
-    if (trace) {
-        static unsigned n;
-        if (n++ < 400) {
-            fprintf(stderr, "  [APUMMIO] %s 0x%05X = %08X%s\n",
-                    is_write ? "write" : "read ", mmio_offset,
-                    (uint32_t)g_apu_mmio_last, ok ? "" : "  (decode failed)");
-        }
-    }
+    apu_mmio_trace(is_write, mmio_offset, ok);
     return ok;
 }
 
@@ -183,3 +185,20 @@ bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
     return false;
 }
 #endif
+
+/* A 32-bit access at a constant APU address, straight to the model: what the
+ * hooks above do, without the page fault that reaches them. Generated code
+ * calls it (tools/recomp/localize.py). 0 without an emulated APU, whose
+ * registers are then plain memory. */
+int apu_direct32(uint32_t guest_address, uint32_t *value, int is_write)
+{
+    uint32_t off = guest_address - APU_MMIO_BASE;
+
+    if (!g_apu_state || off >= APU_MMIO_SIZE) return 0;
+    if (is_write) apu_mmio_wr(g_apu_state, off, *value, 4);
+    else *value = (uint32_t)apu_mmio_rd(g_apu_state, off, 4);
+#if defined(_WIN32) || defined(__x86_64__)
+    apu_mmio_trace(is_write, off, true);
+#endif
+    return 1;
+}

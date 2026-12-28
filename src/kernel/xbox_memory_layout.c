@@ -323,13 +323,33 @@ int xbox_GuestRangeInWindow(uint32_t va, uint32_t bytes)
 }
 
 /* Per-frame hooks ask about the same committed region many times a frame, and each VirtualQuery is a
- * system call (on POSIX, a parse of /proc/self/maps). The last region a thread found committed is
- * remembered for a few milliseconds; a region that is not committed (MMIO windows, guard pages) is
- * never remembered. The guest's RAM is one allocation that lives for the whole run, and a query
- * followed by a read was never atomic anyway. */
-static RECOMP_TLS uintptr_t s_mapped_lo, s_mapped_hi;
-static RECOMP_TLS ULONGLONG s_mapped_stamp;
-enum { MAPPED_CACHE_MS = 8 };
+ * system call that walks the whole region (on POSIX, a parse of /proc/self/maps). The last few regions
+ * a thread found committed (hooks ask about the stack, the heap and the image by turns) are remembered
+ * for a quarter of a second; a region that is not committed (MMIO windows, guard pages) is never
+ * remembered. The guest's RAM is one allocation that lives for the whole run, and a query followed by
+ * a read was never atomic anyway. */
+enum { MAPPED_CACHE_MS = 250, MAPPED_CACHED = 4 };
+static RECOMP_TLS struct { uintptr_t lo, hi; ULONGLONG stamp; } s_mapped[MAPPED_CACHED];
+static RECOMP_TLS unsigned s_mapped_next;
+
+static int mapped_cached(uintptr_t host, uint32_t bytes, ULONGLONG now)
+{
+    for (unsigned i = 0; i < MAPPED_CACHED; ++i)
+        if (host >= s_mapped[i].lo && host < s_mapped[i].hi && bytes <= s_mapped[i].hi - host &&
+            now - s_mapped[i].stamp < MAPPED_CACHE_MS)
+            return 1;
+    return 0;
+}
+
+static void mapped_remember(uintptr_t lo, uintptr_t hi, ULONGLONG now)
+{
+    unsigned i = 0;
+    while (i < MAPPED_CACHED && s_mapped[i].lo != lo) ++i;      /* a stale entry of its own first */
+    if (i == MAPPED_CACHED) i = s_mapped_next++ % MAPPED_CACHED;
+    s_mapped[i].lo = lo;
+    s_mapped[i].hi = hi;
+    s_mapped[i].stamp = now;
+}
 
 int xbox_GuestMapped(uint32_t va, uint32_t bytes)
 {
@@ -341,16 +361,12 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
     {
         MEMORY_BASIC_INFORMATION info;
         ULONGLONG now = GetTickCount64();
-        if (host >= s_mapped_lo && host < s_mapped_hi && bytes <= s_mapped_hi - host &&
-            now - s_mapped_stamp < MAPPED_CACHE_MS)
-            return 1;
+        if (mapped_cached(host, bytes, now)) return 1;
         if (!VirtualQuery((void *)host, &info, sizeof info) || info.State != MEM_COMMIT ||
             (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
             return 0;
-        s_mapped_lo = (uintptr_t)info.BaseAddress;
-        s_mapped_hi = s_mapped_lo + info.RegionSize;
-        s_mapped_stamp = now;
-        return host + bytes <= s_mapped_hi;
+        mapped_remember((uintptr_t)info.BaseAddress, (uintptr_t)info.BaseAddress + info.RegionSize, now);
+        return host + bytes <= (uintptr_t)info.BaseAddress + info.RegionSize;
     }
 #else
     {
@@ -359,9 +375,7 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
         unsigned long long lo, hi;
         int mapped = 0;
         ULONGLONG now = GetTickCount64();
-        if (host >= s_mapped_lo && host < s_mapped_hi && bytes <= s_mapped_hi - host &&
-            now - s_mapped_stamp < MAPPED_CACHE_MS)
-            return 1;
+        if (mapped_cached(host, bytes, now)) return 1;
         if (!(maps = fopen("/proc/self/maps", "r")))
             return 0;
         while (!mapped && fgets(line, sizeof line, maps))
@@ -369,9 +383,7 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
                 access[0] == 'r' && access[1] == 'w' &&
                 host >= lo && host + bytes <= hi) {
                 mapped = 1;
-                s_mapped_lo = (uintptr_t)lo;
-                s_mapped_hi = (uintptr_t)hi;
-                s_mapped_stamp = now;
+                mapped_remember((uintptr_t)lo, (uintptr_t)hi, now);
             }
         fclose(maps);
         return mapped;
@@ -387,9 +399,7 @@ size_t xbox_GetMappedSize(void)
 int xbox_IsContiguousMemoryAvailable(void)
 {
     int available;
-    AcquireSRWLockShared(&g_iomap_lock);
-    available = g_iomap_available && g_memory_base && g_contig_memory;
-    ReleaseSRWLockShared(&g_iomap_lock);
+    available = g_iomap_available && g_memory_base && g_contig_memory;    /* no lock: see xbox_PhysicalAddressResolve */
     return available;
 }
 
@@ -423,15 +433,14 @@ int xbox_PhysicalAddressResolve(uint32_t physical, uint32_t bytes,
     uint64_t end = (uint64_t)physical + bytes;
     uint32_t ram_base;
     if (!bytes || end > 0x100000000ULL) return 0;
-    AcquireSRWLockShared(&g_iomap_lock);
+    /* No lock: the layout is set before the title runs and stays until it ends, and the
+     * renderer asks this several times a draw. */
     ram_base = xbox_ram_physical_base_unlocked();
     if (ram_base && physical >= ram_base &&
         end <= (uint64_t)ram_base + g_memory_size) {
         if (guest_va) *guest_va = physical - ram_base;
-        ReleaseSRWLockShared(&g_iomap_lock);
         return 1;
     }
-    ReleaseSRWLockShared(&g_iomap_lock);
     /* MapPhysicalMemory exposes the complete backed contiguous section. Its
      * unallocated pages still resolve to that section; callers that model
      * allocation ownership can retain their narrower policy separately. */

@@ -3,7 +3,8 @@
  * The retail routine fences guest writes, sets NV_PFB_WBC_FLUSH and waits for
  * the executor to acknowledge by clearing it. A byte-lag threshold cannot prove
  * the executor has consumed a reused push-buffer or produced a result the guest
- * is about to read, so every kick waits for the acknowledgement. */
+ * is about to read, so xbox_Nv2aWbcFlush waits at every kick; a title whose own
+ * fences cover both uses xbox_Nv2aWbcFlushBounded. */
 #include "nv2a_wbc_flush.h"
 #include "../nv2a/nv2a_regs.h"
 #include "platform/xbox_winnt.h"
@@ -13,6 +14,8 @@
 
 /* Device object: the NV2A register block pointer lives at device+0x17C8. */
 #define NV2A_DEVICE_REGS_OFFSET 0x17C8u
+/* And its DMA channel's registers (DMA_PUT at +0x40, DMA_GET at +0x44). */
+#define NV2A_DEVICE_CHANNEL_OFFSET 0x17C0u
 /* PFB base plus NV_PFB_WBC: the flush word is in the register block. */
 #define NV2A_PFB_WBC_ADDRESS (0x00100000u + NV_PFB_WBC)
 
@@ -47,6 +50,22 @@ static void wbc_wait_ack(uint32_t flush_va)
                     ++reports);
         }
     }
+}
+
+void xbox_Nv2aWbcFlushBounded(uint32_t device_ptr_va, uint32_t max_lag, uint32_t *object_out, uint32_t *value_out)
+{
+    uint32_t device = wbc_guest32(device_ptr_va);
+    uint32_t object = wbc_guest32(device + NV2A_DEVICE_REGS_OFFSET);
+    /* Both are physical offsets into the ring; a wrap between them waits. */
+    uint32_t cur = wbc_guest32(device) & 0x0FFFFFFFu;
+    uint32_t get = wbc_guest32(wbc_guest32(device + NV2A_DEVICE_CHANNEL_OFFSET) + 0x44u) & 0x0FFFFFFFu;
+    if (cur < get || cur - get > max_lag) {
+        xbox_Nv2aWbcFlush(device_ptr_va, object_out, value_out);
+        return;
+    }
+    _mm_sfence();
+    if (object_out) *object_out = object;
+    if (value_out) *value_out = wbc_guest32(object + NV2A_PFB_WBC_ADDRESS) | NV_PFB_WBC_FLUSH;
 }
 
 void xbox_Nv2aWbcFlush(uint32_t device_ptr_va, uint32_t *object_out, uint32_t *value_out)

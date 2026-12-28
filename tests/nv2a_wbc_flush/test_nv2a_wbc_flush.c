@@ -52,6 +52,23 @@ int main(void)
     assert(!(GUEST32(FLUSH) & NV_PFB_WBC_FLUSH));
     assert(object == REGS);
     assert(value == ((0x1234u | NV_PFB_WBC_FLUSH)));
+    /* Bounded: no wait while GET is close behind; a wait when it is too far behind or past a wrap. */
+    GUEST32(0x4000 + 0x17C0) = 0x6000;
+    {
+        static const struct { uint32_t cur, get; int waits; } at[] = {
+            {0x80020000u, 0x20000u, 0}, {0x80021000u, 0x20000u, 0}, {0x80021004u, 0x20000u, 1},
+            {0x80010000u, 0x20000u, 1}};
+        unsigned i;
+        for (i = 0; i < 4; i++) {
+            GUEST32(0x4000) = at[i].cur; GUEST32(0x6044) = at[i].get;
+            GUEST32(FLUSH) = 0x1234; acknowledged = 0; object = value = 0;
+            thread = at[i].waits ? CreateThread(NULL, 0, acknowledge, NULL, 0, NULL) : NULL;
+            xbox_Nv2aWbcFlushBounded(DEVICE, 0x1000u, &object, &value);
+            if (thread) { assert(WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0); CloseHandle(thread); }
+            assert(acknowledged == at[i].waits && GUEST32(FLUSH) == 0x1234);
+            assert(object == REGS && value == (0x1234u | NV_PFB_WBC_FLUSH));
+        }
+    }
     printf("PASS: flush bit set, call waits for acknowledgement, object and value reported\n");
     return 0;
 }

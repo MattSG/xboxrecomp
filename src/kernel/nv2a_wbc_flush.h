@@ -15,6 +15,11 @@ extern "C" {
  * value written, so a guest-state wrapper can publish them. */
 void xbox_Nv2aWbcFlush(uint32_t device_ptr_va, uint32_t *object_out, uint32_t *value_out);
 
+/* The same kick for a title that relies on its fences alone, as on hardware, where the flush only drains the
+ * CPU's stores and the GPU runs behind: no wait while the executor is within max_lag bytes of push buffer.
+ * Further behind, or across a wrap of the ring, it is xbox_Nv2aWbcFlush. */
+void xbox_Nv2aWbcFlushBounded(uint32_t device_ptr_va, uint32_t max_lag, uint32_t *object_out, uint32_t *value_out);
+
 #ifdef __cplusplus
 }
 #endif
