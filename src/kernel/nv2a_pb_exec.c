@@ -5545,12 +5545,26 @@ static void blit_2d(uint32_t size)
 
 /* A run of one method's words, without the general dispatch: the indices and
  * inline vertices of a draw, most of what a title sends. The same is done with
- * each of them as below. 0: not such a method, nothing done. */
+ * each of them as below. 0: not such a method, nothing done.
+ *
+ * A run of vertex program or constant uploads (0x0B00..0x0BFC) may also come
+ * from an incrementing packet, as long as it stays inside its own block: the
+ * upload goes to the load position, not to the method's index. */
 int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
 {
     uint32_t i;
 
     /* Frame interpolation records every word (nv2a_pb_exec_method). */
+    if (method >= 0x0B00 && method < 0x0C00) {
+        uint32_t end = method < 0x0B80 ? 0x0B80 : 0x0C00;
+
+        if (!s_exec_inited || !n || interp_on() || s_nop_pending || s_ftrace == 2
+                || n > (end - method) / 4)
+            return 0;
+        if (method < 0x0B80) nv2a_vsh_program_words(p, n);
+        else nv2a_vsh_constant_words(p, n);
+        return 1;
+    }
     if (!s_exec_inited || !n || interp_on()
             || (method != NV097_ARRAY_ELEMENT16 && method != 0x1808
                 && method != NV097_INLINE_ARRAY))

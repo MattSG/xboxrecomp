@@ -916,11 +916,26 @@ static uint32_t pb_walk(uint32_t va, uint32_t end_va,
             noninc = (w & 0xE0000000u) == 0x40000000u;
         }
         {
-            uint32_t first_param = 0, i;
+            uint32_t first_param = 0, i, done = 0;
             int64_t packet_start = hitch && count ? pb_hitch_clock() : 0;
             int contains_flip = 0;
 
-            for (i = 0; i < count && va != end_va && words < 0x100000u; i++) {
+            /* The bulk of a stream -- indices, inline vertices, program and
+             * constant uploads -- as one run. */
+            if (s_exec_enabled && !s_scan_enabled && !s_capture.recording && !hitch
+                    && !subch && count > 1
+                    && (noninc || (method >= 0x0B00u && method < 0x0C00u))) {
+                uint32_t n = count;
+
+                if (end_va > va && n > (end_va - va) / 4) n = (end_va - va) / 4;
+                if (n > 1 && pb_in_window(va) && pb_in_window(va + 4u * (n - 1))
+                        && nv2a_pb_exec_run(method, (const uint32_t *)(mem + va), n)) {
+                    va += 4u * n;
+                    words += n;
+                    done = n;
+                }
+            }
+            for (i = done; i < count && va != end_va && words < 0x100000u; i++) {
                 uint32_t m = noninc ? method : (method + i * 4) & 0x1FFCu;
                 if (hitch && m == 0x0130) contains_flip = 1;
                 if (s_scan_enabled)  /* the inventory is a linear search: survey runs only */

@@ -45,12 +45,16 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
     (void)method; (void)param;
     return 0;
 }
-/* For a scan that offers the executor runs of one method (#365): none taken,
- * so every word comes through nv2a_pb_exec_method. */
+/* Runs are taken only while s_take_runs; every other word comes through
+ * nv2a_pb_exec_method. */
+static int s_take_runs;
+static uint32_t s_run_words, s_run_last;
 int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
 {
-    (void)method; (void)p; (void)n;
-    return 0;
+    if (!s_take_runs || (method != 0x1800 && method != 0x0B80)) return 0;
+    s_run_words += n;
+    s_run_last = p[n - 1];
+    return 1;
 }
 void nv2a_pb_exec_report(void) {}
 void xbox_Nv2aAckBusyBits(void) {}
@@ -145,6 +149,28 @@ int main(void)
         CHECK(nv2a_pb_scan_segment(last, ring + 8) == 1);
         CHECK(s_n == n0 + 2);
         CHECK(s_last_method == 0x0300 && s_last_param == 1);
+    }
+
+    /* Indices and constant uploads go as runs, a run PUT cuts short goes on
+     * at the next PUT, and an incrementing packet of other methods does not. */
+    {
+        const uint32_t seg = WINDOW_END - 0x6000u;
+        uint32_t at = seg, cut, i;
+        int n0 = s_n;
+
+        s_take_runs = 1;
+        put(at, 0x40000000u | hdr(8, 0, 0x1800)); at += 4;
+        for (i = 0; i < 8; i++, at += 4) put(at, 100 + i);
+        cut = at - 12;                                     /* 5 of the 8 */
+        put(at, hdr(4, 0, 0x0B80)); at += 4;
+        for (i = 0; i < 4; i++, at += 4) put(at, 200 + i);
+        put(at, hdr(2, 0, 0x0200)); at += 4;
+        put(at, 1); put(at + 4, 2); at += 8;
+        CHECK(nv2a_pb_scan_segment(seg, cut) == 1);
+        CHECK(s_run_words == 5 && s_run_last == 104);
+        CHECK(nv2a_pb_scan_segment(cut, at) == 1);
+        CHECK(s_run_words == 12 && s_run_last == 203);
+        CHECK(s_n == n0 + 2 && s_last_method == 0x0204 && s_last_param == 2);
     }
 
     if (!s_fail)
