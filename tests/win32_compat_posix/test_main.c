@@ -24,7 +24,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 
 static int failures = 0;
 
@@ -46,6 +48,38 @@ static void *free_range(size_t len)
     aligned = (unsigned char *)(((uintptr_t)p + gran - 1) & ~(uintptr_t)(gran - 1));
     munmap(p, len + gran);
     return aligned;
+}
+
+static void at_exit(void) { fputs("atexit ran", stderr); fflush(stderr); }
+
+/* ExitProcess ends the process as Windows does: buffered output written, the
+ * code returned, and no atexit handler or library teardown (exit() unloads
+ * libraries that threads still running are inside). */
+static void exit_process(void)
+{
+    int fds[2], status = 0;
+    char got[64] = {0};
+    size_t used = 0;
+    ssize_t n;
+    pid_t child;
+    if (pipe(fds)) { check(0, "pipe"); return; }
+    fflush(NULL);
+    child = fork();
+    if (child == 0) {
+        FILE *out;
+        dup2(fds[1], 2);
+        close(fds[0]);
+        out = fdopen(fds[1], "w");
+        atexit(at_exit);
+        if (out) fputs("buffered", out);
+        ExitProcess(7);
+    }
+    close(fds[1]);
+    while (used < sizeof got - 1 && (n = read(fds[0], got + used, sizeof got - 1 - used)) > 0) used += (size_t)n;
+    close(fds[0]);
+    waitpid(child, &status, 0);
+    check(child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 7, "ExitProcess returns its code");
+    check(strcmp(got, "buffered") == 0, "...writes buffered output and runs no atexit handler");
 }
 
 int main(void)
@@ -113,6 +147,7 @@ int main(void)
     if (a) VirtualFree(a, 0, MEM_RELEASE);
 
     CloseHandle(map);
+    exit_process();
 
     printf("\n%d failure(s)\n", failures);
     return failures ? 1 : 0;
