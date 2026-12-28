@@ -56,10 +56,17 @@ void xbox_Nv2aWbcFlushBounded(uint32_t device_ptr_va, uint32_t max_lag, uint32_t
 {
     uint32_t device = wbc_guest32(device_ptr_va);
     uint32_t object = wbc_guest32(device + NV2A_DEVICE_REGS_OFFSET);
-    /* Both are physical offsets into the ring; a wrap between them waits. */
+    /* Both are physical offsets into the ring. Its bounds are published nowhere: they are the lowest and highest
+     * offsets seen, so over a wrap the lag is at most one submission short on the first lap and exact afterwards. */
+    static uint32_t ring_low = UINT32_MAX, ring_high;
+    uint32_t lag;
     uint32_t cur = wbc_guest32(device) & 0x0FFFFFFFu;
     uint32_t get = wbc_guest32(wbc_guest32(device + NV2A_DEVICE_CHANNEL_OFFSET) + 0x44u) & 0x0FFFFFFFu;
-    if (cur < get || cur - get > max_lag) {
+    if (cur < ring_low) ring_low = cur;
+    if (cur > ring_high) ring_high = cur;
+    if (get > ring_high) ring_high = get;
+    lag = cur < get ? (ring_high - get) + (cur - ring_low) : cur - get;
+    if (lag > max_lag) {
         xbox_Nv2aWbcFlush(device_ptr_va, object_out, value_out);
         return;
     }
