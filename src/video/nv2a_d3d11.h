@@ -196,6 +196,13 @@ int  nv2a_d3d_prof_enabled(void);
 /* A flip's surfaces are still being read back into guest memory: DMA_GET and
  * fence releases must wait. Completes whatever the GPU has finished. */
 int  nv2a_d3d_writeback_busy(void);
+/* Optional: a back end that can finish a small read of a render target later sets this. It queues the
+ * copy of w x h guest pixels to dst (host address, dst_pitch bytes a row) and returns 1, or 0 when it
+ * cannot. Until the pixels are there nv2a_d3d_writeback_busy says so, which holds DMA_GET and fence
+ * releases back, so a title that waits for the GPU still finds them. With w = 0 it finishes the queued
+ * copies that touch [dst, dst + dst_pitch) at once. */
+extern int (*nv2a_d3d_surface_copy_later)(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                          uint8_t *dst, uint32_t dst_pitch);
 /* spike_sampler.c: the thread whose time a spike report breaks down. */
 void recomp_sampler_watch_current_thread(void);
 void recomp_sampler_report(double ms);

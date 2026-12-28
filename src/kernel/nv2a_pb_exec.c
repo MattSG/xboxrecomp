@@ -5499,6 +5499,9 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
 /* ---- 2D engine (surfaces-2D + image blit) -------------------------------- */
 static struct { uint32_t format, pitch, src, dst, point_in, point_out; } s_blit;
 
+int (*nv2a_d3d_surface_copy_later)(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                   uint8_t *dst, uint32_t dst_pitch);
+
 static void blit_2d(uint32_t size)
 {
     const uint32_t w = size & 0xFFFFu, h = size >> 16;
@@ -5521,6 +5524,15 @@ static void blit_2d(uint32_t size)
     mem = (uint8_t *)xbox_GetMemoryOffset();
     s0 = mem + dma_resolve(s_blit.src);
     d0 = mem + dma_resolve(s_blit.dst);
+    if (nv2a_d3d_surface_copy_later && use_d3d()) {
+        /* Queued copies land in order: finish those this one reads or writes. */
+        nv2a_d3d_surface_copy_later(0, 0, 0, 0, 0, s0 + (size_t)sy * sp, h * sp);
+        nv2a_d3d_surface_copy_later(0, 0, 0, 0, 0, d0 + (size_t)dy * dp, h * dp);
+        if (bpp == 4 && w * h <= 65536u &&
+            nv2a_d3d_surface_copy_later(s_blit.src, sx, sy, w, h,
+                                        d0 + (size_t)dy * dp + (size_t)dx * bpp, dp))
+            return;
+    }
     if (bpp == 4 && use_d3d() && w * h <= 65536u)
         px = (uint32_t *)malloc((size_t)w * h * 4);
     if (px && nv2a_d3d_surface_read(s_blit.src, sx, sy, w, h, px)) {
