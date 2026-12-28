@@ -180,6 +180,7 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
+    d->vp.filters[v].monitor_gain_valid = false;
     d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
     if (d->vp.filters[v].resampler) {
@@ -303,6 +304,27 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     return d->vp.voice_locked[v] != 0;
+}
+
+/* DirectSound locks a voice (VOICE_LOCK) while it rewrites several of its
+ * parameters, and the hardware leaves the voice alone until the unlock. Mixing
+ * one half rewritten clicks, and so does leaving it out of a frame, so wait for
+ * the unlock. Called with the voice's spin lock held; it is released meanwhile,
+ * as the unlock takes it. One budget covers the frame, however many voices are
+ * locked; a voice still locked then is left out. */
+#define VP_LOCK_WAIT_US 500
+
+static bool voice_wait_unlocked(MCPXAPUState *d, uint16_t v, int64_t *deadline)
+{
+    while (is_voice_locked(d, v)) {
+        int64_t now = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+        if (!*deadline) *deadline = now + VP_LOCK_WAIT_US;
+        if (now >= *deadline) return false;
+        voice_spin_unlock(d, v);
+        SwitchToThread();
+        voice_spin_lock(d, v);
+    }
+    return true;
 }
 
 /* ============================================================
@@ -1646,10 +1668,23 @@ done:
  * Voice processing (main per-voice function)
  * ============================================================ */
 
+/* CLEAR_MIX marks the end of a multipass group even if its destination
+ * cannot consume samples this frame. Both flags and the bin share a word. */
+static void voice_discard_multipass_input(MCPXAPUState *d,
+    float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME], uint16_t v)
+{
+    uint32_t format = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, UINT32_MAX);
+    const uint32_t flags = NV_PAVS_VOICE_CFG_FMT_MULTIPASS | NV_PAVS_VOICE_CFG_FMT_CLEAR_MIX;
+    if ((format & flags) == flags) {
+        unsigned bin = GET_MASK(format, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN);
+        memset(mixbins[bin], 0, sizeof(mixbins[bin]));
+    }
+}
+
 static void voice_process(MCPXAPUState *d,
                           float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
-                          uint16_t v, int voice_list)
+                          uint16_t v, uint32_t monitor_inputs)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
@@ -1664,7 +1699,10 @@ static void voice_process(MCPXAPUState *d,
     dbg->stereo = stereo;
     dbg->paused = paused;
 
-    if (paused) return;
+    if (paused) {
+        voice_discard_multipass_input(d, mixbins, v);
+        return;
+    }
 
     /* Step filter envelope */
     float ef_value = voice_step_envelope(
@@ -1829,6 +1867,8 @@ static void voice_process(MCPXAPUState *d,
      * level as a step every 32 samples turned a voice whose volume the title
      * changes every frame into a buzz of
      * clicks at the frame rate. Ramp from the last frame's gain instead. */
+    float gains[8];
+    MCPXAPUVoiceFilter *f = &d->vp.filters[v];
     for (int b = 0; b < 8; b++) {
         float g = ea_value;
         float hr;
@@ -1843,7 +1883,7 @@ static void voice_process(MCPXAPUState *d,
          * every 32 samples turned a voice whose volume the title changes
          * every frame (an engine that follows the revs) into a buzz at the
          * frame rate. Ramp from the gain the last frame ended on. */
-        MCPXAPUVoiceFilter *f = &d->vp.filters[v];
+        gains[b] = g;
         float g0 = f->gain_valid ? f->gain_prev[b] : g;
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
         f->gain_prev[b] = g;
@@ -1852,24 +1892,47 @@ static void voice_process(MCPXAPUState *d,
                 (g0 + step * (i + 1)) * samples[i][b % output_channels];
         }
     }
-    d->vp.filters[v].gain_valid = true;
-
-    /* VP monitor mix */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
-        float g = 0.0f;
+        /* Approximate speaker downmix, including a direct stereo path for
+         * the crosstalk bins. Use the same source and gain as each VP send. */
+        static const float speaker[][2] = {
+            {1.0f, 0.0f}, {0.0f, 1.0f}, {0.7071067f, 0.7071067f}, {0.5f, 0.5f},
+            {0.7071067f, 0.0f}, {0.0f, 0.7071067f}, {1.0f, 0.0f}, {0.0f, 1.0f},
+            {0.7071067f, 0.0f}, {0.0f, 0.7071067f},
+        };
+        float routes[2][2] = {{0}};
+        float effect[2] = {0};
+        bool direct = false;
         for (int b = 0; b < 8; b++) {
-            float hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
-            float bg = attenuate(d, vol[b]) / hr;
-            if (bg > g) g = bg;
+            if (monitor_inputs & (UINT32_C(1) << bin[b])) continue;
+            int src = b % output_channels;
+            if (bin[b] < sizeof(speaker) / sizeof(speaker[0])) {
+                direct |= vol[b] != 0xfff;
+                for (int out = 0; out < 2; out++)
+                    routes[out][src] += speaker[bin[b]][out] * gains[b];
+            } else {
+                effect[src] = fmaxf(effect[src], gains[b]);
+            }
         }
-        g *= ea_value * XBOXRECOMP_APU_VP_MONITOR_GAIN;
-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            sample_buf[i][0] += g * samples[i][0];
-            sample_buf[i][1] += g * samples[i][1];
+        /* An effect-only 2D voice can still be auditioned. Positional
+         * effect sends lack the direct path's distance and occlusion. */
+        if (!direct && v >= MCPX_HW_MAX_3D_VOICES) {
+            routes[0][0] = effect[0];
+            routes[1][output_channels - 1] = effect[output_channels - 1];
+        }
+        for (int out = 0; out < 2; out++) {
+            for (int src = 0; src < 2; src++) {
+                float target = routes[out][src] * XBOXRECOMP_APU_VP_MONITOR_GAIN;
+                float initial = f->monitor_gain_valid ? f->monitor_gain_prev[out][src] : target;
+                float step = (target - initial) / NUM_SAMPLES_PER_FRAME;
+                f->monitor_gain_prev[out][src] = target;
+                for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                    sample_buf[i][out] += (initial + step * (i + 1)) * samples[i][src];
+            }
         }
     }
-
-    (void)voice_list;
+    f->monitor_gain_valid = d->monitor.point == MCPX_APU_DEBUG_MON_VP;
+    f->gain_valid = true;
 }
 
 /* ============================================================
@@ -1909,12 +1972,37 @@ static void vp_trace_positions(MCPXAPUState *d)
     }
 }
 
+/* Even a paused or inactive multipass destination owns its input.
+ * Rendering that input as a direct send would bypass the destination. */
+static uint32_t vp_monitor_inputs(MCPXAPUState *d)
+{
+    uint32_t inputs = 0;
+    uint64_t visited[MCPX_HW_MAX_VOICES / 64] = {0};
+    for (int list = 0; list < 3; list++) {
+        uint32_t v = d->regs[voice_list_regs[list].top];
+        while (v < MCPX_HW_MAX_VOICES) {
+            uint64_t bit = UINT64_C(1) << (v % 64);
+            if (visited[v / 64] & bit) break;
+            visited[v / 64] |= bit;
+            uint32_t format = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_CFG_FMT, UINT32_MAX);
+            if (format & NV_PAVS_VOICE_CFG_FMT_MULTIPASS)
+                inputs |= UINT32_C(1) << GET_MASK(format, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN);
+            v = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+        }
+    }
+    return inputs;
+}
+
 void mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
     /* Idle voices found by the walk: the first in walk order, and the first
      * after the voice trapped last time. */
+    uint32_t monitor_inputs = d->monitor.point == MCPX_APU_DEBUG_MON_VP
+        ? vp_monitor_inputs(d) : 0;
     uint16_t first_idle = 0xFFFF, next_idle = 0xFFFF;
+    int64_t lock_deadline = 0;
     bool past_last = d->vp.idle_trap_last == 0xFFFF;
 
     /* Initialization and mixing can run on different host threads. Match the
@@ -1932,7 +2020,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         uint16_t prev = 0xFFFF;
 
         for (int i = 0; d->regs[current] != 0xFFFF; i++) {
-            if (i >= MCPX_HW_MAX_VOICES) {
+            if (i >= MCPX_HW_MAX_VOICES || d->regs[current] >= MCPX_HW_MAX_VOICES) {
                 DPRINTF("Voice list contains invalid entry!\n");
                 break;
             }
@@ -1940,7 +2028,9 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             uint16_t v = (uint16_t)d->regs[current];
             d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
-            bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+            voice_spin_lock(d, v);
+            bool locked = !voice_wait_unlocked(d, v, &lock_deadline);
+            bool idle = !locked && !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
 
             /* A voice linked to itself. DirectSound's idle-voice routine
@@ -1958,9 +2048,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             if (d->regs[next] == v) {
                 d->regs[next] = 0xFFFF;
                 if (idle) {
+                    /* FE takes the voice spin lock, so release it before FE. */
+                    voice_discard_multipass_input(d, mixbins, v);
+                    voice_spin_unlock(d, v);
                     static unsigned healed;
                     qemu_mutex_lock(fe_lock());
-                    if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                    if (!is_voice_locked(d, v) &&
+                        !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                        NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE) &&
+                        voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                        NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v) {
                         if (prev == 0xFFFF)
                             d->regs[top] = 0xFFFF;
@@ -1978,17 +2074,19 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
                 }
             }
 
-            if (idle) {
+            if (locked) {
+                voice_discard_multipass_input(d, mixbins, v);
+            } else if (idle) {
+                voice_discard_multipass_input(d, mixbins, v);
                 if (first_idle == 0xFFFF)
                     first_idle = v;
                 if (past_last && next_idle == 0xFFFF)
                     next_idle = v;
             } else {
                 /* Process voice directly (single-threaded) */
-                voice_spin_lock(d, v);
-                voice_process(d, mixbins, d->vp.sample_buf, v, list);
-                voice_spin_unlock(d, v);
+                voice_process(d, mixbins, d->vp.sample_buf, v, monitor_inputs);
             }
+            voice_spin_unlock(d, v);
             if (v == d->vp.idle_trap_last)
                 past_last = true;
             prev = v;
@@ -2009,7 +2107,9 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         uint16_t pick = next_idle != 0xFFFF ? next_idle : first_idle;
         if (pick != 0xFFFF) {
             qemu_mutex_lock(fe_lock());
-            if (fe_running(d)) {
+            if (fe_running(d) && !is_voice_locked(d, pick) &&
+                !voice_get_mask(d, pick, NV_PAVS_VOICE_PAR_STATE,
+                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
                 fe_method(d, SE2FE_IDLE_VOICE, pick);
                 d->vp.idle_trap_last = pick;
             }
@@ -2025,6 +2125,17 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     /* VP monitor output */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
         int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
+        /* Use one gain per stereo pair so overload cannot shift its pan. */
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+            float *sample = d->vp.sample_buf[i];
+            float peak = fmaxf(fabsf(sample[0]), fabsf(sample[1]));
+            if (peak > 0.8f) {
+                float excess = peak - 0.8f;
+                float gain = (0.8f + 0.2f * (excess / (excess + 0.2f))) / peak;
+                sample[0] *= gain;
+                sample[1] *= gain;
+            }
+        }
         src_float_to_short_array((float *)d->vp.sample_buf, isamp,
                                  NUM_SAMPLES_PER_FRAME * 2);
         int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;

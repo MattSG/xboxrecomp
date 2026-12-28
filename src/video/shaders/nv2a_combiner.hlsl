@@ -347,6 +347,13 @@ void ps_wdepth(PSIn i, out float4 c : SV_Target, out float dep : SV_Depth, out u
   c = shade(i, cov);
   float z = i.fog.y;
   z += zp0.y + zp0.x * max(abs(ddx(z)) * zp0.z, abs(ddy(z)) * zp0.w);
+  /* Depth clip is off, so geometry past the far plane is stored here at the
+   * full value, the same as a cleared background. A title whose own pass reads
+   * the depth to tell the two apart defines NV2A_PAST_FAR a little under 1. */
+#ifdef NV2A_PAST_FAR
+  z = z > zp1.y ? zp1.y * NV2A_PAST_FAR : max(z, 0.0);
+#else
   z = clamp(z, 0.0, zp1.y);
+#endif
   dep = asfloat(asuint(floor(z) * zp1.x) + 1u);
 }

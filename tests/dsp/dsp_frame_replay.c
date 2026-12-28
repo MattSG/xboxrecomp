@@ -78,7 +78,14 @@ int main(int argc, char **argv)
         probe = *processor;
         probe.core.opaque = &probe;
         probe.dma.mem_opaque = &probe.core;
+        /* Scale up a value whose truncated 24-bit result would be zero. */
+        probe.core.registers[DSP_REG_A2] = 0;
+        probe.core.registers[DSP_REG_A1] = 0x800000;
+        probe.core.registers[DSP_REG_A0] = 0;
+        probe.core.registers[DSP_REG_SR] = 2u << DSP_SR_S0;
         CHECK(dsp56k_execute_recompiled(&probe.core, 1, &control, 1) > 0);
+        CHECK(probe.core.registers[DSP_REG_X0] == 0x7fffff);
+        CHECK(probe.core.registers[DSP_REG_SR] & (1u << DSP_SR_L));
     }
 #endif
     /* Real uploaded instructions and DMA execute; only external RAM/FIFO input

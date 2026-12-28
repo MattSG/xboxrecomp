@@ -1936,8 +1936,8 @@ static void bridge_HalReturnToFirmware(void)
      * RECOMP_ICALL_FEEDBACK is on. */
     RECOMP_ICALL_FEEDBACK_DUMP();
 
-    /* The missing-file summary, for the same reason. On POSIX ExitProcess is
-     * exit() and atexit runs after all; the summary prints once either way. */
+    /* The missing-file summary, for the same reason. It prints once, whichever
+     * way out comes first. */
     xbox_missing_summary("firmware");
     bridge_unbridged_report();
 

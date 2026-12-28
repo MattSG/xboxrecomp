@@ -2546,7 +2546,14 @@ VOID OutputDebugStringA(LPCSTR str)
     if (str) fputs(str, stderr);
 }
 
-VOID ExitProcess(UINT exitCode) { exit((int)exitCode); }
+/* As on Windows, no atexit handlers and no library teardown: the other threads
+ * are still running, and exit() would unload the graphics driver (among others)
+ * under a renderer thread that is inside it. Buffered output is still written. */
+VOID ExitProcess(UINT exitCode)
+{
+    fflush(NULL);
+    _exit((int)exitCode);
+}
 
 BOOL IsDebuggerPresent(void)
 {
@@ -2821,7 +2828,8 @@ LRESULT DispatchMessageA(const MSG *m) { (void)m; return 0; }
 BOOL TerminateProcess(HANDLE process, UINT exitCode)
 {
     (void)process;
-    exit((int)exitCode);
+    ExitProcess(exitCode);
+    return FALSE;
 }
 
 VOID OutputDebugStringW(LPCWSTR str)
