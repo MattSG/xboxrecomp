@@ -2474,6 +2474,46 @@ static void check_reverse_agu(dsp_core_t *core)
     }
 }
 
+#ifndef DSP_REFERENCE_CPU_ONLY
+static void check_scaled_accumulator_moves(dsp_core_t *core)
+{
+    const int32_t values[] = {INT32_MIN, -0x1000002, -0x1000001, -0x1000000,
+        -0x800001, -0x800000, -0x7fffff, -0x400001, -0x400000, -0x3fffff,
+        -1, 0, 1, 0x3fffff, 0x400000, 0x400001, 0x7fffff, 0x800000,
+        0xffffff, 0x1000000, 0x1000001, INT32_MAX};
+    for (unsigned accumulator = 0; accumulator < 2; accumulator++)
+    for (unsigned scale = 0; scale < 3; scale++)
+    for (unsigned sticky = 0; sticky < 2; sticky++)
+    for (unsigned bit = 0; bit < 2; bit++)
+    for (unsigned i = 0; i < sizeof(values)/sizeof(values[0]); i++) {
+        uint32_t upper = (uint32_t)values[i];
+        uint32_t low = 0x123456 | (bit << 23);
+        uint32_t sr = (scale << DSP_SR_S0) | (sticky << DSP_SR_L);
+        core->registers[DSP_REG_A2 + accumulator] = upper >> 24;
+        core->registers[DSP_REG_A1 + accumulator] = upper & 0xffffff;
+        core->registers[DSP_REG_A0 + accumulator] = low;
+        core->registers[DSP_REG_SR] = sr;
+        int64_t value = values[i];
+        if (scale == 1) value = value/2 - (value < 0 && value%2);
+        if (scale == 2) value = value*2 + bit;
+        if (value < -0x800000) { value = -0x800000; sr |= 1u << DSP_SR_L; }
+        if (value > 0x7fffff) { value = 0x7fffff; sr |= 1u << DSP_SR_L; }
+        core->pc = 0x100;
+        dsp56k_write_memory(core, DSP_SPACE_P, 0x100,
+                           0x21c400 | (accumulator << 13)); /* MOVE A/B,X0 */
+        dsp56k_execute_instruction(core);
+        CHECK(core->registers[DSP_REG_X0] == ((uint32_t)value & 0xffffff));
+        CHECK(core->registers[DSP_REG_SR] == sr);
+        CHECK(core->registers[DSP_REG_A2 + accumulator] == (upper >> 24));
+        CHECK(core->registers[DSP_REG_A1 + accumulator] == (upper & 0xffffff));
+        CHECK(core->registers[DSP_REG_A0 + accumulator] == low);
+        CHECK(core->pc == 0x101);
+    }
+}
+
+
+#endif
+
 static void check_immediate_logic(dsp_core_t *core)
 {
     const uint32_t values[] = {0, 1, 0x3f, 0x800000, 0xffffff, 0xa55a5a};
@@ -3100,6 +3140,9 @@ int main(int argc, char **argv)
     check_io_bit_branches(gp);
     check_indirect_bit_branches(gp);
     check_long_offset_moves(gp);
+#ifndef DSP_REFERENCE_CPU_ONLY
+    check_scaled_accumulator_moves(gp);
+#endif
     check_immediate_logic(gp);
     check_io_bit_jumps(gp);
     check_register_branches(gp);

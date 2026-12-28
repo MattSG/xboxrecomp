@@ -5379,7 +5379,7 @@ static void emu_pm_8(dsp_core_t* dsp);
 
 static DSP_PREAD_INLINE int emu_pm_read_accu24(dsp_core_t* dsp, int numreg, uint32_t *dest)
 {
-    uint32_t scaling, value, reg;
+    uint32_t scaling, reg;
     int got_limited = 0;
 
     /* Read an accumulator, stores it limited */
@@ -5403,59 +5403,22 @@ static DSP_PREAD_INLINE int emu_pm_read_accu24(dsp_core_t* dsp, int numreg, uint
         if (got_limited) dsp->registers[DSP_REG_SR] |= 1u << DSP_SR_L;
         return got_limited;
     }
-    value = (dsp->registers[DSP_REG_A2+reg]) << 24;
-    value += dsp->registers[DSP_REG_A1+reg];
+    /* The data shifter precedes the limiter. Sign-extend A2:A1 before
+     * scaling, and retain the bit shifted in from A0 on scale-up. */
+    uint32_t upper = (dsp->registers[DSP_REG_A2+reg] << 24) |
+                     dsp->registers[DSP_REG_A1+reg];
+    int64_t value = upper;
+    if (upper & 0x80000000u) value -= 1LL << 32;
+    if (scaling == 1) value = value / 2 - (value < 0 && value % 2 != 0);
+    else if (scaling == 2) value = value * 2 + ((dsp->registers[DSP_REG_A0+reg] >> 23) & 1);
 
-    switch(scaling) {
-        case 0:
-            /* No scaling */
-            break;
-        case 1:
-            /* scaling down */
-            value >>= 1;
-            break;
-        case 2:
-            /* scaling up */
-            value <<= 1;
-            value |= (dsp->registers[DSP_REG_A0+reg]>>23) & 1;
-            break;
-        /* indeterminate */
-        case 3:
-            break;
+    if (value < -0x800000 || value > 0x7fffff) {
+        dsp->registers[DSP_REG_SR] |= 1u << DSP_SR_L;
+        *dest = value < 0 ? 0x800000 : 0x7fffff;
+        return 1;
     }
-
-    /* limiting ? */
-    value &= BITMASK(24);
-
-    if (dsp->registers[DSP_REG_A2+reg] == 0) {
-        if (value <= 0x007fffff) {
-            /* No limiting */
-            *dest=value;
-            return 0;
-        }
-    }
-
-    if (dsp->registers[DSP_REG_A2+reg] == 0xff) {
-        if (value >= 0x00800000) {
-            /* No limiting */
-            *dest=value;
-            return 0;
-        }
-    }
-
-    if (dsp->registers[DSP_REG_A2+reg] & (1<<7)) {
-        /* Limited to maximum negative value */
-        *dest=0x00800000;
-        dsp->registers[DSP_REG_SR] |= (1<<DSP_SR_L);
-        got_limited=1;
-    } else {
-        /* Limited to maximal positive value */
-        *dest=0x007fffff;
-        dsp->registers[DSP_REG_SR] |= (1<<DSP_SR_L);
-        got_limited=1;
-    }
-
-    return got_limited;
+    *dest = (uint32_t)value & BITMASK(24);
+    return 0;
 }
 
 static DSP_PREAD_INLINE void emu_pm_0_x(dsp_core_t* dsp, const uint32_t cur_inst, const emu_func_t alu)

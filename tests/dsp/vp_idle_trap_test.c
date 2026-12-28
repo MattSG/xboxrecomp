@@ -48,7 +48,87 @@ static void link_list(MCPXAPUState *d, const int listed[VOICES])
     d->regs[NV_PAPU_TVL2D] = head;
 }
 
-int main(void)
+/* The title's thread, done with its update a moment into the frame. */
+static DWORD WINAPI unlock_soon(void *state)
+{
+    LARGE_INTEGER now, end, frequency;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&end);
+    end.QuadPart += frequency.QuadPart / 20000;     /* 50 us */
+    do QueryPerformanceCounter(&now); while (now.QuadPart < end.QuadPart);
+    voice_lock((MCPXAPUState *)state, handles[0], false);
+    return 0;
+}
+
+static void check_mix_case(MCPXAPUState *d, float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
+                           const char *mode)
+{
+    uint16_t v = handles[0], dest = handles[1];
+    bool monitor = !strcmp(mode, "route") || !strcmp(mode, "internal") || !strcmp(mode, "limit");
+    int listed[VOICES] = {1, 0, 0, 0};
+    if (!strcmp(mode, "internal")) listed[1] = 1;
+    link_list(d, listed);
+    voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS, 1);
+    voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN, 31);
+    voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_CLEAR_MIX, 1);
+    voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE,
+                   strcmp(mode, "inactive") && strcmp(mode, "locked-idle"));
+    voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_EACUR,
+                   NV_PAVS_VOICE_PAR_STATE_EFCUR_SUSTAIN);
+    voice_set_mask(d, v, NV_PAVS_VOICE_CFG_ENVA, NV_PAVS_VOICE_CFG_ENVA_EA_SUSTAINLEVEL, 255);
+    voice_set_mask(d, v, NV_PAVS_VOICE_TAR_VOLA, UINT32_MAX, UINT32_MAX);
+    voice_set_mask(d, v, NV_PAVS_VOICE_TAR_VOLB, UINT32_MAX, UINT32_MAX);
+    voice_set_mask(d, v, NV_PAVS_VOICE_TAR_VOLC, UINT32_MAX, UINT32_MAX);
+    voice_set_mask(d, v, NV_PAVS_VOICE_TAR_VOLA, NV_PAVS_VOICE_TAR_VOLA_VOLUME0, 0);
+    if (!strcmp(mode, "paused"))
+        voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_PAUSED, 1);
+    if (!strncmp(mode, "locked", 6)) voice_lock(d, v, true);
+    if (!strcmp(mode, "internal")) {
+        voice_set_mask(d, v, NV_PAVS_VOICE_CFG_VBIN, NV_PAVS_VOICE_CFG_VBIN_V0BIN, 12);
+        voice_set_mask(d, dest, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS, 1);
+        voice_set_mask(d, dest, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN, 12);
+    }
+    if (!strcmp(mode, "limit")) {
+        voice_set_mask(d, v, NV_PAVS_VOICE_CFG_VBIN, NV_PAVS_VOICE_CFG_VBIN_V1BIN, 1);
+        voice_set_mask(d, v, NV_PAVS_VOICE_TAR_VOLA, NV_PAVS_VOICE_TAR_VOLA_VOLUME1, 0);
+        d->vp.submix_headroom[1] = 1;
+    }
+    if (!strcmp(mode, "route")) d->vp.submix_headroom[0] = 1;
+    if (monitor) d->monitor.point = MCPX_APU_DEBUG_MON_VP;
+    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+        bins[31][i] = !strcmp(mode, "limit") ? 1.5f : 0.5f;
+    if (!strcmp(mode, "brief-lock")) {
+        /* A short update costs the voice nothing: it is mixed in the same frame. */
+        HANDLE thread;
+        voice_lock(d, v, true);
+        thread = CreateThread(NULL, 0, unlock_soon, d, CREATE_SUSPENDED, NULL);
+        CHECK(thread);
+        SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
+        ResumeThread(thread);
+        mcpx_apu_vp_frame(d, bins);
+        CHECK(WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
+        CloseHandle(thread);
+        CHECK(bins[0][0] != 0.0f);
+        return;
+    }
+    mcpx_apu_vp_frame(d, bins);
+    int left = d->monitor.frame_buf[0][0], right = d->monitor.frame_buf[0][1];
+    if (!strcmp(mode, "route")) {
+        CHECK(abs(left - 8192) <= 1 && right == 0);
+    } else if (!strcmp(mode, "internal")) {
+        CHECK(left == 0 && right == 0);
+    } else if (!strcmp(mode, "limit")) {
+        CHECK(left > 30000 && left < 32767 && abs(left - 2 * right) <= 2);
+    } else {
+        CHECK(bins[31][0] == 0.0f && bins[0][0] == 0.0f);
+        if (!strncmp(mode, "locked", 6))
+            CHECK(d->vp.idle_trap_last != v &&
+                  (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE) !=
+                  NV_PAPU_FECTL_FEMETHMODE_TRAPPED);
+    }
+}
+
+int main(int argc, char **argv)
 {
     static MCPXAPUState d;
     static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
@@ -59,6 +139,11 @@ int main(void)
     d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
     d.regs[NV_PAPU_TVL3D] = 0xFFFF;
     d.regs[NV_PAPU_TVLMP] = 0xFFFF;
+    if (argc > 1) {
+        check_mix_case(&d, mixbins, argv[1]);
+        mcpx_apu_vp_finalize(&d);
+        return 0;
+    }
     link_list(&d, listed);   /* all idle: PAR_STATE is 0 in zeroed RAM */
 
     for (int frame = 0; frame < 2 * VOICES; frame++) {

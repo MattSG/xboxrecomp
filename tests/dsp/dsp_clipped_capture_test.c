@@ -6,9 +6,10 @@ static void scratch(void *o, uint8_t *p, uint32_t a, size_t n, bool dir) { (void
 static void fifo(void *o, uint8_t *p, unsigned i, size_t n, bool dir) { (void)o;(void)p; CHECK(i == 0 && n == 4 && dir); }
 int main(void) {
     DSPState *d = dsp_init(NULL, scratch, fifo, false); CHECK(d);
-    uint32_t program[] = {0x44f400,0x20,0x08c414,0x44f400,1,0x08c416,0x44f400,1,0x08c404};
+    /* MOVE A,X0 gives the generated replay a scaled accumulator probe. */
+    uint32_t program[] = {0x21c400,0x44f400,0x20,0x08c414,0x44f400,1,0x08c416,0x44f400,1,0x08c404};
     uint32_t node[] = {1u<<14, NODE_CONTROL_DIRECTION | (1u<<10), 2, 0x200, 0, 0, 0};
-    for (unsigned i=0;i<9;i++) dsp_write_memory(d,'P',i,program[i]);
+    for (unsigned i=0;i<sizeof(program)/sizeof(program[0]);i++) dsp_write_memory(d,'P',i,program[i]);
     for (unsigned i=0;i<7;i++) dsp_write_memory(d,'X',0x20+i,node[i]);
     uint32_t values[] = {0x123400,0x7fff00,0x567800};
     for (unsigned frame=0;frame<3;frame++) {

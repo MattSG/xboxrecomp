@@ -277,6 +277,8 @@ typedef struct MCPXAPUVoiceFilter {
     int   rs_have;
     sv_filter svf[2];
     HrtfFilter hrtf;
+    bool monitor_gain_valid;
+    float monitor_gain_prev[2][2]; /* output speaker / source channel */
     float gain_prev[8];     /* each bin's gain at the end of the last frame */
     bool gain_valid;
 } MCPXAPUVoiceFilter;
