@@ -97,13 +97,14 @@ float4 apply_signed(float4 t, uint m) {
 /* SET_DOT_RGBMAPPING, as xemu's sign1/2/3: 1 MINUS_1_TO_1_D3D is the
  * biased (x - 128) / 127 that D3D's _bx2 on a texture read produces (255 is
  * +1), 2 the GL mapping, 3 two's complement. */
-float3 dotmap(float3 c, uint m) {
-  float3 x = round(saturate(c) * 255.0);
+float dotmap1(float c, uint m) {   /* by component: HLSL 2021 has no ?: on vectors */
+  float x = round(saturate(c) * 255.0);
   if (m == 1) return (x - 128.0) / 127.0;
   if (m == 2) return x >= 128.0 ? (x - 255.5) / 127.5 : (x + 0.5) / 127.5;
   if (m == 3) return (x >= 128.0 ? x - 256.0 : x) / 127.0;
   return c;
 }
+float3 dotmap(float3 c, uint m) { return float3(dotmap1(c.x, m), dotmap1(c.y, m), dotmap1(c.z, m)); }
 float4 bspline0(float2 uv, float lod) {
   float2 sz; float nl; T2D0.GetDimensions(0, sz.x, sz.y, nl); lod = min(lod, nl - 1.0); sz = max(floor(sz / exp2(lod)), 1.0);
   float2 p = uv * sz - 0.5, f = frac(p), f2 = f * f, f3 = f2 * f;
@@ -325,7 +326,11 @@ float4 shade(PSIn i, out uint cov) {
   }
   return o;
 }
+#ifdef SDLGPU   /* single-sample targets: nothing to cover, and writing it keeps depth tests late */
+float4 ps_main(PSIn i) : SV_Target { uint cov; return shade(i, cov); }
+#else
 float4 ps_main(PSIn i, out uint cov : SV_Coverage) : SV_Target { return shade(i, cov); }
+#endif
 /* W-buffering (SET_CONTROL0 Z_PERSPECTIVE): the depth
  * buffer holds w, interpolated perspective-correctly (fog.y carries it), in
  * 24-bit fixed point -- linear precision, unlike z/w, so distant decals and
@@ -333,7 +338,12 @@ float4 ps_main(PSIn i, out uint cov : SV_Coverage) : SV_Target { return shade(i,
  * rasteriser's depth bias never reaches a shader-written depth. zp0 = offset
  * factor, units, host pixels per guest pixel x/y; zp1 = 1/(zmax+1), zmax,
  * reserved, reserved. */
+#ifdef SDLGPU
+void ps_wdepth(PSIn i, out float4 c : SV_Target, out float dep : SV_Depth) {
+  uint cov;
+#else
 void ps_wdepth(PSIn i, out float4 c : SV_Target, out float dep : SV_Depth, out uint cov : SV_Coverage) {
+#endif
   c = shade(i, cov);
   float z = i.fog.y;
   z += zp0.y + zp0.x * max(abs(ddx(z)) * zp0.z, abs(ddy(z)) * zp0.w);
