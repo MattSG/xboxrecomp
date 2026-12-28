@@ -159,6 +159,25 @@ int main(void)
             return 1;
         }
     }
+    /* arl a0, v0.x / mov o[0], c[a0 + 190]: one past the end of c[] is its last row, not c[0]. */
+    {
+        uint32_t arl[4] = {0}, mov[4] = {0};
+        const float first[4] = {1, 1, 16777215, 1}, last[4] = {3, 4, 5, 6};
+        arl[1] = 13u << 21;
+        src(arl, 0, V, 0, XXXX);
+        mov[1] = (1u << 21) | (190u << 13);
+        src(mov, 0, C, 0, XYZW);
+        mov[3] |= (15u << 12) | (1u << 11) | 2u | 1u;
+        nv2a_vsh_set_instruction(0, arl);
+        nv2a_vsh_set_instruction(1, mov);
+        nv2a_vsh_set_constant(0, first);
+        nv2a_vsh_set_constant(191, last);
+        for (in[0][0] = 1.0f; in[0][0] < 4.0f; in[0][0] += 0.9995f)
+            if (!nv2a_vsh_run((const float (*)[4])in, &o) || o.pos[0] != 3 || o.pos[1] != 4) {
+                printf("FAIL: c[190 + %g] is %g %g, want 3 4\n", in[0][0], o.pos[0], o.pos[1]);
+                return 1;
+            }
+    }
     puts("ok");
     return 0;
 }

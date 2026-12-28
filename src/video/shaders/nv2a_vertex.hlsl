@@ -63,7 +63,7 @@ PSIn ub_vs(uint vid : SV_VertexID) {
       uint4 ins = PROG[s];
       uint mac = (ins.y >> 21) & 15u, ilu = (ins.y >> 25) & 7u, vi = (ins.y >> 9) & 15u;
       int ci = (int)((ins.y >> 13) & 255u) + (((ins.w >> 1) & 1u) ? a0 : 0);
-      uint cu = (ci >= 0 && ci < 192) ? (uint)ci : 0u;
+      uint cu = (uint)clamp(ci, 0, 191);      /* past the end: the last, as in nv2a_vsh_interp.c */
       float4 A = rd(ins.y & 255u, (ins.y >> 8) & 1u, (ins.z >> 26) & 3u, (ins.z >> 28) & 15u, vi, cu);
       float4 B = rd((ins.z >> 17) & 255u, (ins.z >> 25) & 1u, (ins.z >> 11) & 3u, (ins.z >> 13) & 15u, vi, cu);
       float4 Cc = rd((ins.z >> 2) & 255u, (ins.z >> 10) & 1u, (ins.w >> 28) & 3u, ((ins.z & 3u) << 2) | (ins.w >> 30), vi, cu);

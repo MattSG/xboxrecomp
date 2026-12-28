@@ -295,6 +295,14 @@ void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
 
 typedef struct { float v[4]; } vec4;
 
+/* The row a source reads. Past the end it is the last one: a title that looks a turn up in a table filling c[] to
+ * its end (74 steps from c[118]) gets there when ARL's bias rounds the last step up. Taken from c[0], whatever that
+ * held, one corner of a puff of smoke flew off across the screen for a frame. */
+static int const_row(int ci)
+{
+    return ci < 0 ? 0 : ci < NV2A_VSH_CONSTANTS ? ci : NV2A_VSH_CONSTANTS - 1;
+}
+
 static vec4 read_src(const uint32_t *ins, int which,
                      const float in[NV2A_VSH_INPUTS][4],
                      const vec4 *temp, const vec4 *opos, int a0)
@@ -323,9 +331,7 @@ static vec4 read_src(const uint32_t *ins, int which,
         int ci = (int)field(ins, 1, 13, 8);
         if (field(ins, 3, 1, 1))
             ci += a0;
-        if (ci < 0 || ci >= NV2A_VSH_CONSTANTS)
-            ci = 0;
-        s = s_const[ci];
+        s = s_const[const_row(ci)];
     }
     r.v[0] = s[(swz >> 6) & 3];
     r.v[1] = s[(swz >> 4) & 3];
@@ -546,7 +552,7 @@ static void dec_src(const uint32_t *ins, int which, DecSrc *d)
         d->mux = DEC_CONST;                       /* mux 0 reads c[] too */
         d->idx = 0;
         if (!d->rel)
-            d->cptr = s_const[d->c < NV2A_VSH_CONSTANTS ? d->c : 0];
+            d->cptr = s_const[const_row((int)d->c)];
     }
 }
 
@@ -617,9 +623,7 @@ static vec4 dec_read(const DecSrc *d, const float in[NV2A_VSH_INPUTS][4],
         s = d->cptr;
     else {
         int ci = (int)d->c + a0;
-        if (ci < 0 || ci >= NV2A_VSH_CONSTANTS)
-            ci = 0;
-        s = s_const[ci];
+        s = s_const[const_row(ci)];
     }
     if (d->ident) {
         memcpy(r.v, s, sizeof r.v);
