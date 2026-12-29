@@ -3856,14 +3856,16 @@ static int batch_uses_program(void)
     return (s_gpu.xf_mode & 3) == 2 && !no_vsh;
 }
 
-static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+static int transform_vertex_part(uint32_t index, Nv2aVshOutput *out, int position)
 {
     float in[NV2A_VSH_INPUTS][4];
-    uint32_t a;
+    uint32_t a, reads;
 
     if (!batch_uses_program())
         return ffp_vertex(index, out);
+    reads = position ? nv2a_vsh_position_inputs() : ~0u;
     for (a = 0; a < NV2A_VSH_INPUTS; a++) {
+        if (!(reads >> a & 1)) continue;
         /* An attribute with no array (size 0) reads its current value, the
          * one the SET_VERTEX_DATA* methods left -- as the hardware does --
          * not a fixed 0,0,0,1. SSX 3's sprite program passes its 4x4
@@ -3876,7 +3878,7 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
         else
             fetch_attr(&s_gpu.attr[a], index, in[a]);   /* absent: 0,0,0,1 */
     }
-    if (!nv2a_vsh_run((const float (*)[4])in, out))
+    if (!(position ? nv2a_vsh_run_position((const float (*)[4])in, out->pos) : nv2a_vsh_run((const float (*)[4])in, out)))
         return 0;
     /* oPos.w == 0 comes from a program that never divided by w: x, y and z
      * are already surface units. The hardware draws such a vertex (xemu
@@ -3894,6 +3896,8 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
     out->pos[1] *= s_gpu.aa_sy;
     return 1;
 }
+
+static int transform_vertex(uint32_t index, Nv2aVshOutput *out) { return transform_vertex_part(index, out, 0); }
 
 static void xf_set_viewport(void)
 {
@@ -4228,7 +4232,7 @@ static int d3d_screen_pos(uint32_t guest_idx, int program, float out[4])
 {
     if (program) {
         Nv2aVshOutput o;
-        if (!transform_vertex(guest_idx, &o)) return 0;
+        if (!transform_vertex_part(guest_idx, &o, 1)) return 0;
         memcpy(out, o.pos, sizeof o.pos);
     } else {
         if (!fetch_attr(&s_gpu.attr[0], guest_idx, out)) return 0;

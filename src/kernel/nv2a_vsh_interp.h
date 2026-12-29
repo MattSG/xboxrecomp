@@ -50,6 +50,9 @@ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
  * FINAL flag within program memory), which the caller treats as "cannot
  * transform this batch" rather than drawing garbage. */
 int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
+/* Its pos alone, from the instructions that lead to it; the inputs those read, a bit each. */
+int  nv2a_vsh_run_position(const float in[NV2A_VSH_INPUTS][4], float pos[4]);
+uint32_t nv2a_vsh_position_inputs(void);
 
 /* The RCC instruction's result for x: 1/x, its size clamped to the range
  * the NV2A gives. The fixed-function transform divides by w with it. */

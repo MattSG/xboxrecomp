@@ -520,6 +520,18 @@ static DecIns   s_dec[NV2A_VSH_SLOTS];
 static uint32_t s_dec_count;                /* decoded instructions */
 static uint32_t s_dec_rev;
 static int      s_dec_valid;
+/* The part of a program that oPos depends on, and the inputs that part reads. Titles go round a few dozen programs,
+ * a new one for most draws, so those parts are kept: found by the program's words, all compared. */
+#define POS_KEPT 64
+typedef struct {
+    uint32_t start, count, words[NV2A_VSH_SLOTS][4];
+    uint32_t n, inputs;
+    int      final;
+    DecIns   ins[NV2A_VSH_SLOTS];
+} PosPart;
+static PosPart  s_pos_kept[POS_KEPT];
+static PosPart *s_pos;                      /* the current program's */
+static uint32_t s_pos_rev;
 
 static void dec_src(const uint32_t *ins, int which, DecSrc *d)
 {
@@ -570,6 +582,55 @@ static uint8_t dec_reads(uint32_t mac, uint32_t ilu)
     return r;
 }
 
+/* Programs run straight through, so one walk back from the end finds what oPos needs: the last writers of what is
+ * still wanted, a component at a time. The rest (lighting, fog, texture coordinates) is left out, and so is the
+ * half of a paired instruction that nothing wants. */
+static void dec_position(PosPart *part)
+{
+    uint8_t want[13] = {0}, need[NV2A_VSH_SLOTS];     /* need: 1 the MAC, 2 the ILU */
+    int want_a0 = 0, i, k, c;
+
+    want[12] = 15;
+    part->inputs = 0;
+    for (i = (int)s_dec_count - 1; i >= 0; i--) {
+        const DecIns *d = &s_dec[i];
+        uint8_t mac = d->mac_dst != DEC_NO_DST ? d->mac_mask : 0, ilu = d->ilu_dst != DEC_NO_DST ? d->ilu_mask : 0;
+        uint8_t o = d->to_o && d->oaddr == 0 ? d->omask : 0, reads;
+
+        need[i] = 0;
+        if (mac && (want[d->mac_dst] & mac)) need[i] |= 1;
+        if (ilu && (want[d->ilu_dst] & ilu)) need[i] |= 2;
+        if (o & want[12]) need[i] |= d->from_ilu ? 2 : 1;
+        if (d->mac == 13 && want_a0) need[i] |= 1;
+        if (!need[i]) continue;
+        if (need[i] & 1) {
+            if (mac) want[d->mac_dst] &= (uint8_t)~mac;
+            if (d->mac == 13) want_a0 = 0;
+        }
+        if ((need[i] & 2) && ilu) want[d->ilu_dst] &= (uint8_t)~ilu;
+        if (need[i] & (d->from_ilu ? 2 : 1)) want[12] &= (uint8_t)~o;
+        reads = dec_reads(need[i] & 1 ? d->mac : 0, need[i] & 2 ? d->ilu : 0);
+        for (k = 0; k < 3; k++) {
+            const DecSrc *s = &d->src[k];
+            if (!(reads >> k & 1)) continue;
+            if (s->mux == DEC_TEMP) for (c = 0; c < 4; c++) want[s->idx] |= (uint8_t)(8 >> s->sw[c]);
+            else if (s->mux == DEC_INPUT) part->inputs |= 1u << s->idx;
+            else if (s->rel) want_a0 = 1;
+        }
+    }
+    part->n = 0;
+    for (i = 0; i < (int)s_dec_count; i++) {
+        DecIns *p;
+        if (!need[i]) continue;
+        p = &part->ins[part->n++];
+        *p = s_dec[i];
+        if (!(need[i] & 1)) p->mac = p->mac_mask = 0;
+        if (!(need[i] & 2)) p->ilu = p->ilu_mask = 0;
+        if (!p->to_o || p->oaddr || !(need[i] & (p->from_ilu ? 2 : 1))) p->omask = 0;
+        p->reads = dec_reads(p->mac, p->ilu);
+    }
+}
+
 static void dec_program(void)
 {
     uint32_t s, n = 0;
@@ -609,6 +670,31 @@ static void dec_program(void)
     s_dec_valid = 1;
 }
 
+static const PosPart *pos_part(void)
+{
+    uint32_t h = s_start_slot * 0x9E3779B1u, s, n = 0;
+
+    if (s_pos && s_pos_rev == s_program_revision) return s_pos;
+    for (s = s_start_slot; s < NV2A_VSH_SLOTS; s++) {
+        const uint32_t *w = s_program[s];
+        n++;
+        h = (h ^ w[1] ^ (w[2] << 7 | w[2] >> 25) ^ (w[3] << 15 | w[3] >> 17)) * 0x01000193u;
+        if (w[3] & 1u) break;
+    }
+    s_pos = &s_pos_kept[(h ^ h >> 16) % POS_KEPT];
+    s_pos_rev = s_program_revision;
+    if (s_pos->count != n || s_pos->start != s_start_slot || memcmp(s_pos->words, s_program[s_start_slot], n * 16)) {
+        if (!s_dec_valid || s_dec_rev != s_program_revision)
+            dec_program();
+        s_pos->start = s_start_slot;
+        s_pos->count = n;
+        memcpy(s_pos->words, s_program[s_start_slot], n * 16);
+        s_pos->final = s_dec[s_dec_count - 1].final;
+        dec_position(s_pos);
+    }
+    return s_pos;
+}
+
 static vec4 dec_read(const DecSrc *d, const float in[NV2A_VSH_INPUTS][4],
                      const vec4 *regs, int a0)
 {
@@ -640,19 +726,12 @@ static vec4 dec_read(const DecSrc *d, const float in[NV2A_VSH_INPUTS][4],
     return r;
 }
 
-static int vsh_run_decoded(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
+static void dec_run(const DecIns *d, uint32_t n, const float in[NV2A_VSH_INPUTS][4], vec4 regs[13],
+                    float outregs[13][4])
 {
-    vec4 regs[13];                                /* R0..R11, then oPos */
-    float outregs[13][4];
     int a0 = 0;
-    uint32_t i;
 
-    if (!s_dec_valid || s_dec_rev != s_program_revision)
-        dec_program();
-    vsh_init_regs(regs, &regs[12], outregs);
-
-    for (i = 0; i < s_dec_count; i++) {
-        const DecIns *d = &s_dec[i];
+    for (; n; n--, d++) {
         vec4 a = {{0, 0, 0, 0}}, b = a, c = a;
         vec4 mres = {{0, 0, 0, 0}}, ires = {{0, 0, 0, 0}};
 
@@ -680,19 +759,28 @@ static int vsh_run_decoded(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *ou
                 write_masked(outregs[d->oaddr], src, d->omask);
             }
         }
-        if (d->final) {
-            vsh_finish(out, &regs[12], outregs);
-            return 1;
-        }
     }
-    return 0;
+}
+
+static int vsh_run_decoded(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
+{
+    vec4 regs[13];                                /* R0..R11, then oPos */
+    float outregs[13][4];
+
+    if (!s_dec_valid || s_dec_rev != s_program_revision)
+        dec_program();
+    vsh_init_regs(regs, &regs[12], outregs);
+    dec_run(s_dec, s_dec_count, in, regs, outregs);
+    if (!s_dec_count || !s_dec[s_dec_count - 1].final) return 0;
+    vsh_finish(out, &regs[12], outregs);
+    return 1;
 }
 
 static int vsh_run_fields(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
 
-int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
+static int vsh_mode(void)            /* 0 fields, 1 decoded, 2 both, compared */
 {
-    static int mode = -1;            /* 0 fields, 1 decoded, 2 both, compared */
+    static int mode = -1;
 
     if (mode < 0) {
         const char *d = getenv("RECOMP_VSH_DECODED");
@@ -703,6 +791,38 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
         if (getenv("RECOMP_VSH_DUMP"))
             mode = 0;
     }
+    return mode;
+}
+
+/* A program that writes c[] has to run whole. */
+static int vsh_whole(void) { return vsh_mode() != 1 || s_cxt_write || s_start_slot >= NV2A_VSH_SLOTS; }
+
+uint32_t nv2a_vsh_position_inputs(void)
+{
+    return vsh_whole() ? (1u << NV2A_VSH_INPUTS) - 1u : pos_part()->inputs;
+}
+
+int nv2a_vsh_run_position(const float in[NV2A_VSH_INPUTS][4], float pos[4])
+{
+    Nv2aVshOutput o;
+    if (!vsh_whole()) {
+        const PosPart *p = pos_part();
+        vec4 regs[13];
+        float outregs[13][4];
+        vsh_init_regs(regs, &regs[12], outregs);
+        dec_run(p->ins, p->n, in, regs, outregs);
+        memcpy(pos, regs[12].v, sizeof regs[12].v);
+        return p->final;
+    }
+    if (!nv2a_vsh_run(in, &o)) return 0;
+    memcpy(pos, o.pos, sizeof o.pos);
+    return 1;
+}
+
+int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
+{
+    int mode = vsh_mode();
+
     if (mode == 1)
         return vsh_run_decoded(in, out);
     if (mode == 2 && !s_cxt_write) {
