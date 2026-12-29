@@ -22,6 +22,7 @@
 /* GP/EP glue adapted from xemu gp_ep.c; see dsp/PROVENANCE.md. */
 #include "apu_state.h"
 #include "fpconv.h"
+#include "apu_limit.h"
 
 /* Cached: getenv locks and scans the environment, and these run every frame. */
 static bool apu_trace(void)
@@ -405,6 +406,8 @@ static void run_dsp_frame(MCPXAPUState *d, DSPState *dsp)
 
 void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME], int div)
 {
+    static float cut;
+    apu_limit(&mixbins[0][0], NUM_MIXBINS, NUM_SAMPLES_PER_FRAME, &cut);
     for (int bin = 0; bin < NUM_MIXBINS; bin++)
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
             dsp_write_memory(d->gp.dsp, 'X', GP_DSP_MIXBUF_BASE + bin * NUM_SAMPLES_PER_FRAME + i,
