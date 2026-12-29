@@ -74,6 +74,20 @@ static int compare_once(const float in[NV2A_VSH_INPUTS][4], const char *what)
                rb, b.pos[0], b.pos[1], b.pos[2], b.pos[3]);
         return 1;
     }
+    /* The position alone, with the inputs it does not claim to read made useless. */
+    {
+        float part[NV2A_VSH_INPUTS][4], pos[4] = {0};
+        uint32_t reads = nv2a_vsh_position_inputs(), k;
+        for (k = 0; k < NV2A_VSH_INPUTS; k++)
+            if (reads >> k & 1) memcpy(part[k], in[k], sizeof part[k]);
+            else part[k][0] = part[k][1] = part[k][2] = part[k][3] = 1e30f;
+        rb = nv2a_vsh_run_position((const float (*)[4])part, pos);
+        if (!!ra != !!rb || (ra && memcmp(a.pos, pos, sizeof pos) != 0)) {
+            printf("FAIL (%s): pos %g %g %g %g, position alone %d %g %g %g %g\n", what,
+                   a.pos[0], a.pos[1], a.pos[2], a.pos[3], rb, pos[0], pos[1], pos[2], pos[3]);
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -119,6 +133,18 @@ int main(void)
             nv2a_vsh_set_start_slot(start + 1);
             random_inputs(in);
             fails += compare_once(in, "start slot moved");
+        }
+    }
+    /* Five programs in turn at one slot, each back again and again. */
+    {
+        static uint32_t w[5][20][4];
+        uint32_t k;
+        for (k = 0; k < 5; k++) for (i = 0; i < 20; i++) random_ins(w[k][i], i == 19);
+        for (p = 0; p < 200 && fails < 8; p++) {
+            for (i = 0; i < 20; i++) nv2a_vsh_set_instruction(30 + i, w[p % 5][i]);
+            nv2a_vsh_set_start_slot(30);
+            random_inputs(in);
+            fails += compare_once(in, "program back again");
         }
     }
     /* Uploads through the method path: _PROGRAM_LOAD then _PROGRAM words. */

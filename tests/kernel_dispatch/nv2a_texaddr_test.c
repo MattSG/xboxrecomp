@@ -43,6 +43,8 @@ void nv2a_vsh_program_word(uint32_t word) { (void)word; STUB_HIT("nv2a_vsh_progr
 void nv2a_vsh_set_start_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_start_slot"); }
 void nv2a_vsh_set_constant_load(uint32_t index) { (void)index; STUB_HIT("nv2a_vsh_set_constant_load"); }
 void nv2a_vsh_constant_word(uint32_t word) { (void)word; }
+void nv2a_vsh_program_words(const uint32_t *p, uint32_t n) { (void)p; (void)n; STUB_HIT("nv2a_vsh_program_words"); }
+void nv2a_vsh_constant_words(const uint32_t *p, uint32_t n) { (void)p; (void)n; }
 static uint32_t test_vsh_state;
 size_t nv2a_vsh_state_size(void) { return sizeof test_vsh_state; }
 void nv2a_vsh_state_save(void *out) { memcpy(out, &test_vsh_state, sizeof test_vsh_state); }
@@ -50,6 +52,9 @@ void nv2a_vsh_state_restore(const void *in) { memcpy(&test_vsh_state, in, sizeof
 void nv2a_vsh_set_cxt_write(uint32_t enable) { (void)enable; STUB_HIT("nv2a_vsh_set_cxt_write"); }
 int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
 { (void)in; (void)out; STUB_HIT("nv2a_vsh_run"); return 0; }
+int nv2a_vsh_run_position(const float in[NV2A_VSH_INPUTS][4], float pos[4])
+{ (void)in; (void)pos; STUB_HIT("nv2a_vsh_run_position"); return 0; }
+uint32_t nv2a_vsh_position_inputs(void) { STUB_HIT("nv2a_vsh_position_inputs"); return 0; }
 const float *nv2a_vsh_constant(uint32_t index) { (void)index; STUB_HIT("nv2a_vsh_constant"); return NULL; }
 void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
 { (void)index; (void)comp; (void)word; STUB_HIT("nv2a_vsh_constant_component"); }
