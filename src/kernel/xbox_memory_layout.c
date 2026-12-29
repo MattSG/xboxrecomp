@@ -1815,6 +1815,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     volatile uint32_t *regs = (volatile uint32_t *)param;
     LARGE_INTEGER trace_frequency = { 0 };
     const char *trace_env = getenv("RECOMP_HITCH_TRACE");
+    /* RECOMP_GPU_POLL_MS=1 trades latency for an idle core: many copies on one machine. */
+    const char *poll_env = getenv("RECOMP_GPU_POLL_MS");
+    const DWORD poll_ms = poll_env ? (DWORD)atoi(poll_env) : 0;
     if (trace_env && *trace_env && *trace_env != '0')
         if (!QueryPerformanceFrequency(&trace_frequency) || trace_frequency.QuadPart <= 0)
             trace_frequency.QuadPart = 0;
@@ -2039,7 +2042,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         }
         trace_begin = nv2a_ack_hitch_checkpoint(trace_frequency.QuadPart,
                                                trace_begin, "ack_renderer_tick", 8);
-        Sleep(0);  /* yield; the waiter is spinning on another core */
+        Sleep(poll_ms);  /* 0: yield; the waiter is spinning on another core */
         nv2a_ack_hitch_checkpoint(trace_frequency.QuadPart,
                                   trace_begin, "ack_yield", 8);
     }

@@ -856,7 +856,14 @@ VOID __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalS
     }
     /* Creating the shadow here is not required -- Enter does it -- but doing
      * it now keeps the first Enter off the exclusive path. */
-    (void)xbox_cs_shadow(CriticalSection);
+    CRITICAL_SECTION* cs = xbox_cs_shadow(CriticalSection);
+    XBOX_CS_SLOT* slot = cs ? xbox_cs_slot_of(cs) : NULL;
+    /* On the console this makes the lock free whatever its state was. A title
+     * can count on that: one that tears an object down with its lock held and
+     * builds it again would otherwise block every other thread for good.
+     * ponytail: only a hold by this thread; Win32 cannot drop another's. */
+    while (slot && slot->owner_tid == GetCurrentThreadId())
+        xbox_RtlLeaveCriticalSection(CriticalSection);
 }
 
 /* ============================================================================

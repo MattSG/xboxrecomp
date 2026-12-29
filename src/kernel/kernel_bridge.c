@@ -2084,6 +2084,8 @@ static void bridge_MmQueryStatistics(void)
     g_eax = (uint32_t)xbox_MmQueryStatistics(XBOX_TO_NATIVE(stats_ptr));
 }
 
+static NTSTATUS bridge_write_named(uint32_t handle_va, uint32_t oa_va, HANDLE h);
+
 /* ── NtCreateEvent (ordinal 189) ─────────────────────────── */
 static void bridge_NtCreateEvent(void)
 {
@@ -2100,9 +2102,8 @@ static void bridge_NtCreateEvent(void)
         XBOX_TO_NATIVE(obj_attr_ptr),
         event_type, initial_state);
 
-    if (handle_ptr) {
-        bridge_write_handle(handle_ptr, local_handle);
-    }
+    if (handle_ptr && NT_SUCCESS(status))
+        status = bridge_write_named(handle_ptr, obj_attr_ptr, local_handle);
 
     if (!NT_SUCCESS(status) || KERNEL_LOG_ON()) {
         fprintf(stderr, "  [BRIDGE] NtCreateEvent: handle_ptr=0x%08X type=%u init=%u → status=0x%08X handle=0x%08X\n",
@@ -4555,6 +4556,95 @@ static void bridge_write_handle(uint32_t handle_va, HANDLE h)
         BRIDGE_MEM32(handle_va) = bridge_handle_token(h);
 }
 
+/* Names of events, mutants, semaphores and timers. Every token for a named
+ * object carries the name, so the name lives exactly as long as its last open
+ * handle, as on the console. s_name_lock is taken before s_handle_table_lock.
+ * ponytail: one flat namespace with no type check; add the type if a title
+ * reuses a name for two kinds of object. */
+static char *s_handle_name[BRIDGE_HANDLE_MAX];
+static SRWLOCK s_name_lock = SRWLOCK_INIT;
+
+static void bridge_set_name_locked(uint32_t token, const char *name)
+{
+    uint32_t i = token & BRIDGE_HANDLE_MASK;
+    size_t n = name ? strlen(name) + 1 : 0;
+
+    if (!token)
+        return;
+    free(s_handle_name[i]);
+    s_handle_name[i] = n ? (char *)malloc(n) : NULL;
+    if (s_handle_name[i])
+        memcpy(s_handle_name[i], name, n);
+}
+
+static void bridge_set_name(uint32_t token, const char *name)
+{
+    AcquireSRWLockExclusive(&s_name_lock);
+    bridge_set_name_locked(token, name);
+    ReleaseSRWLockExclusive(&s_name_lock);
+}
+
+/* The slot of an open handle to the object called name, or 0. Object names
+ * ignore case. */
+static uint32_t bridge_find_name_locked(const char *name)
+{
+    for (uint32_t i = 1; i < BRIDGE_HANDLE_MAX; i++)
+        if (s_handle_name[i] && !_stricmp(s_handle_name[i], name))
+            return i;
+    return 0;
+}
+
+/* A new token for the object that slot i names, or 0. */
+static uint32_t bridge_open_slot_locked(uint32_t i, const char *name)
+{
+    HANDLE dup = NULL;
+    uint32_t token;
+
+    if (!i || !DuplicateHandle(GetCurrentProcess(), bridge_handle_load(i),
+                               GetCurrentProcess(), &dup, 0, FALSE,
+                               DUPLICATE_SAME_ACCESS))
+        return 0;
+    token = bridge_handle_token_ex(dup, 1);
+    if (!token)
+        CloseHandle(dup);
+    bridge_set_name_locked(token, name);
+    return token;
+}
+
+static int bridge_oa_name(uint32_t oa_va, char *out, size_t out_size);
+
+/* Give the guest its handle to a newly created object. When the name in its
+ * OBJECT_ATTRIBUTES is taken, the new object is dropped: with OBJ_OPENIF the
+ * guest gets the existing one, without it a collision. */
+static NTSTATUS bridge_write_named(uint32_t handle_va, uint32_t oa_va, HANDLE h)
+{
+    char name[256];
+    uint32_t i, token = 0;
+    NTSTATUS st = STATUS_SUCCESS;
+
+    if (!bridge_oa_name(oa_va, name, sizeof name) || !name[0]) {
+        bridge_write_handle(handle_va, h);
+        return st;
+    }
+    AcquireSRWLockExclusive(&s_name_lock);
+    i = bridge_find_name_locked(name);
+    if (!i) {
+        token = bridge_handle_token(h);
+        bridge_set_name_locked(token, name);
+    } else {
+        CloseHandle(h);
+        st = STATUS_OBJECT_NAME_COLLISION;
+        if (BRIDGE_MEM32(oa_va + 8) & 0x80) {                   /* OBJ_OPENIF */
+            token = bridge_open_slot_locked(i, name);
+            st = token ? (NTSTATUS)0x40000000  /* STATUS_OBJECT_NAME_EXISTS */
+                       : STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+    BRIDGE_MEM32(handle_va) = token;
+    ReleaseSRWLockExclusive(&s_name_lock);
+    return st;
+}
+
 /* Resolve a 32-bit Xbox handle slot back to a native HANDLE. */
 static HANDLE bridge_resolve_handle(uint32_t token);
 static HANDLE bridge_read_handle(uint32_t va)
@@ -4633,6 +4723,7 @@ static HANDLE bridge_take_handle(uint32_t token)
         uint32_t i = token & BRIDGE_HANDLE_MASK;
         if (i > 0 && i < BRIDGE_HANDLE_MAX) {
             HANDLE h;
+            bridge_set_name(token, NULL);
             AcquireSRWLockExclusive(&s_handle_table_lock);
             h = bridge_handle_load(i);
             bridge_handle_store(i, NULL);
@@ -6283,7 +6374,7 @@ static void bridge_NtCreateMutant(void)
     bridge_build_oa(STACK_ARG(1), &oa, &name);
     st = xbox_NtCreateMutant(&h, STACK_ARG(1) ? &oa : NULL,
                              (BOOLEAN)STACK_ARG(2));
-    if (st >= 0 && handle_va) bridge_write_handle(handle_va, h);
+    if (st >= 0 && handle_va) st = bridge_write_named(handle_va, STACK_ARG(1), h);
     g_eax = (uint32_t)st;
 }
 
@@ -6502,7 +6593,7 @@ static void bridge_NtCreateSemaphore(void)
         &h, XBOX_TO_NATIVE(STACK_ARG(1)),
         (LONG)STACK_ARG(2), (LONG)STACK_ARG(3));
     if (st >= 0 && handle_va)
-        bridge_write_handle(handle_va, h);
+        st = bridge_write_named(handle_va, STACK_ARG(1), h);
     g_eax = (uint32_t)st;
 }
 
@@ -7952,6 +8043,15 @@ static void bridge_NtDuplicateObject(void)
         return;
     }
     BRIDGE_MEM32(target_va) = bridge_handle_token_ex(dup, 1);
+    if ((STACK_ARG(0) & 0xFF000000u) == BRIDGE_HANDLE_TAG &&
+        (STACK_ARG(0) & BRIDGE_HANDLE_MASK) < BRIDGE_HANDLE_MAX) {
+        AcquireSRWLockExclusive(&s_name_lock);
+        bridge_set_name_locked(BRIDGE_MEM32(target_va),
+                               s_handle_name[STACK_ARG(0) & BRIDGE_HANDLE_MASK]);
+        if (opts & DUPLICATE_CLOSE_SOURCE)
+            bridge_set_name_locked(STACK_ARG(0), NULL);
+        ReleaseSRWLockExclusive(&s_name_lock);
+    }
     thobj_attach_token(BRIDGE_MEM32(target_va), thobj_from_token(STACK_ARG(0)));
     if (opts & DUPLICATE_CLOSE_SOURCE)
         thobj_detach_token(STACK_ARG(0));
@@ -10336,8 +10436,6 @@ static void bridge_NtCreateTimer(void)
 {
     HANDLE h;
 
-    (void)STACK_ARG(1);
-
     if (STACK_ARG(0) && !bridge_buf_ok(STACK_ARG(0), 4, 1, "NtCreateTimer")) {
         g_eax = 0xC0000005u;                /* STATUS_ACCESS_VIOLATION */
         return;
@@ -10352,9 +10450,9 @@ static void bridge_NtCreateTimer(void)
         g_eax = 0xC000009Au;  /* STATUS_INSUFFICIENT_RESOURCES */
         return;
     }
-    if (STACK_ARG(0))
-        bridge_write_handle(STACK_ARG(0), h);
     g_eax = 0;  /* STATUS_SUCCESS */
+    if (STACK_ARG(0))
+        g_eax = (uint32_t)bridge_write_named(STACK_ARG(0), STACK_ARG(1), h);
 }
 
 /* --- NtOpenDirectoryObject (ordinal 201, 3 args = 12 bytes) --- */
@@ -10607,13 +10705,24 @@ static void bridge_ObMakeTemporaryObject(void)
 }
 
 /* --- ObOpenObjectByName (ordinal 243, 4 args = 16 bytes) --- */
+/* XAPI's OpenEvent, OpenMutex, OpenSemaphore and OpenWaitableTimer:
+ * attributes, object type, parse context, handle out. */
 static void bridge_ObOpenObjectByName(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    g_eax = 0;
+    char name[256];
+    uint32_t token = 0;
+
+    if (!bridge_buf_ok(STACK_ARG(3), 4, 1, "ObOpenObjectByName")) {
+        g_eax = 0xC0000005u;                /* STATUS_ACCESS_VIOLATION */
+        return;
+    }
+    if (bridge_oa_name(STACK_ARG(0), name, sizeof name) && name[0]) {
+        AcquireSRWLockExclusive(&s_name_lock);
+        token = bridge_open_slot_locked(bridge_find_name_locked(name), name);
+        ReleaseSRWLockExclusive(&s_name_lock);
+    }
+    BRIDGE_MEM32(STACK_ARG(3)) = token;
+    g_eax = token ? 0 : (uint32_t)STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
 /* --- ObOpenObjectByPointer (ordinal 244, 5 args = 20 bytes) --- */

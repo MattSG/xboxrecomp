@@ -4,6 +4,7 @@
 add_library(xbox_net STATIC
     nvnet.c
     net_backend.c
+    net_relay.c
 )
 
 target_include_directories(xbox_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
