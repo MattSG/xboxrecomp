@@ -36,6 +36,9 @@ static uint32_t udp_frame(uint8_t *f, const uint8_t *dmac, uint32_t sip, uint32_
     return 14 + 28 + n;
 }
 
+static volatile uint32_t s_side_len, s_side_first;
+static void on_side(const uint8_t *d, uint32_t n) { s_side_first = d[0]; s_side_len = n; }
+
 int main(void)
 {
     uint8_t f[FRAME_MAX], r[FRAME_MAX];
@@ -153,6 +156,14 @@ int main(void)
         sendto(peer, (const char *)t, sizeof t, 0, (struct sockaddr *)&me, sizeof me);
         n = next_frame(r, 500);
         if (n != 60 || rd16(r + 12) != 0x88B5) { puts("FAIL: tunnel frame not delivered"); return 11; }
+
+        /* A side-channel message reaches its listener and never the guest. */
+        net_side_listen(on_side);
+        wr16(t + 4 + 12, SIDE_TYPE);
+        t[4 + 14] = 0x5A;
+        sendto(peer, (const char *)t, sizeof t, 0, (struct sockaddr *)&me, sizeof me);
+        n = next_frame(r, 300);
+        if (n || s_side_len != 60 - 14 || s_side_first != 0x5A) { puts("FAIL: side channel"); return 15; }
     }
 
     /* A bare keepalive from an unlisted peer teaches its address (hole punching),

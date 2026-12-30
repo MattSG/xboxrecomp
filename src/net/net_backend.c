@@ -21,6 +21,11 @@
  * open while the game is quiet; a learned peer silent for PEER_EXPIRE_MS is
  * dropped (listed peers stay).
  *
+ * RECOMP_NET_HOST=1 runs a relay (net_relay.c) on RECOMP_NET_PORT and makes it
+ * this player's one peer; the others list only this address. A listed peer can
+ * equally be a relay on a server. RECOMP_NET_ROOM (any case) keeps games apart:
+ * tunnels with different rooms ignore each other.
+ *
  * Each guest gets a stable address in 10.0.0.0/16 from its whole MAC, so
  * players on different PCs rarely collide (two guests on one address cannot
  * reach each other).
@@ -30,10 +35,10 @@
 #include "net_platform.h"
 
 #define FRAME_MAX   1536
-#define QUEUE_LEN   256
+#define QUEUE_LEN   1024
 #define MAX_NAT     64
-#define MAX_PEERS   8
-#define TUNNEL_MAGIC 0x4E4C4258u   /* "XBLN" */
+#define MAX_PEERS   64
+#define TUNNEL_MAGIC 0x4E4C4258u   /* "XBLN": the tag without a room */
 
 static const uint8_t k_router_mac[6] = {0x52, 0x54, 0x00, 0x12, 0x35, 0x02};
 static const uint8_t k_bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -133,6 +138,7 @@ static struct {
     uint16_t dns_guest_port;
     struct { SOCKET s; uint16_t guest_port; DWORD used; } nat[MAX_NAT];
     SOCKET tunnel;
+    uint32_t room;                  /* the tag on every tunnel datagram */
     struct sockaddr_in peer[MAX_PEERS];
     DWORD peer_seen[MAX_PEERS];
     int peer_listed[MAX_PEERS];     /* from RECOMP_NET_PEERS: never expires */
@@ -449,13 +455,33 @@ static void to_peers(const uint8_t *f, uint32_t n)
     uint8_t buf[4 + FRAME_MAX];
     if (st.tunnel == INVALID_SOCKET || n > FRAME_MAX)
         return;
-    wr32(buf, TUNNEL_MAGIC);
+    wr32(buf, st.room);
     memcpy(buf + 4, f, n);
     AcquireSRWLockShared(&st.lock);
     for (int i = 0; i < st.npeers; i++)
         sendto(st.tunnel, (const char *)buf, (int)n + 4, 0, (struct sockaddr *)&st.peer[i],
                sizeof st.peer[i]);
     ReleaseSRWLockShared(&st.lock);
+}
+
+/* Side channel: frames of the ethertype set aside for local experiments. */
+#define SIDE_TYPE 0x88B6
+static void (*volatile s_side)(const uint8_t *, uint32_t);
+
+void net_side_listen(void (*fn)(const uint8_t *data, uint32_t len))
+{
+    s_side = fn;
+}
+
+void net_side_send(const uint8_t *data, uint32_t len)
+{
+    uint8_t f[14 + NET_SIDE_MAX] = {0};
+    if (!len || len > NET_SIDE_MAX || !st.npeers)
+        return;
+    memcpy(f, k_bcast, 6);
+    wr16(f + 12, SIDE_TYPE);
+    memcpy(f + 14, data, len);
+    to_peers(f, 14 + len);
 }
 
 /* A peer heard from, or listed: known peers are refreshed, new ones added. */
@@ -487,7 +513,7 @@ static void keep_peers_alive(void)
     if (st.tunnel == INVALID_SOCKET || (st.keepalive_at && now - st.keepalive_at < KEEPALIVE_MS))
         return;
     st.keepalive_at = now;
-    wr32(magic, TUNNEL_MAGIC);
+    wr32(magic, st.room);
     AcquireSRWLockExclusive(&st.lock);
     for (int i = 0; i < st.npeers;) {
         if (!st.peer_listed[i] && now - st.peer_seen[i] > PEER_EXPIRE_MS) {
@@ -564,10 +590,17 @@ static DWORD WINAPI net_thread(LPVOID unused)
         if (st.tunnel != INVALID_SOCKET && FD_ISSET(st.tunnel, &rd)) {
             fl = sizeof from;
             while ((n = recvfrom(st.tunnel, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl)) > 0) {
-                if (n >= 4 && rd32(buf) == TUNNEL_MAGIC) {
+                if (n == 12 && rd32(buf) == st.room) {   /* a relay's cookie: echo it */
+                    buf[12] = 0;
+                    sendto(st.tunnel, (const char *)buf, 13, 0, (struct sockaddr *)&from, fl);
+                } else if (n >= 4 && rd32(buf) == st.room) {
                     add_peer(&from, 0);
                     if (n > 4 + 14) {            /* a frame, not just a keepalive */
-                        deliver(buf + 4, (uint32_t)n - 4);
+                        void (*side)(const uint8_t *, uint32_t) = s_side;
+                        if (rd16(buf + 4 + 12) != SIDE_TYPE)
+                            deliver(buf + 4, (uint32_t)n - 4);
+                        else if (side)
+                            side(buf + 4 + 14, (uint32_t)n - 4 - 14);
                         st.in++;
                     }
                 }
@@ -603,6 +636,22 @@ static uint32_t upstream_dns(void)
     return net_host_dns_first();
 }
 
+/* The tag for a room name: spaces around it and case do not matter. */
+static uint32_t room_tag(const char *name)
+{
+    uint32_t h = 2166136261u;
+    size_t n;
+    if (!name)
+        return TUNNEL_MAGIC;
+    while (*name == ' ')
+        name++;
+    for (n = strlen(name); n && name[n - 1] == ' ';)
+        n--;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ (uint8_t)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i])) * 16777619u;
+    return n ? h : TUNNEL_MAGIC;
+}
+
 int net_backend_init(const char *mode)
 {
     (void)mode;   /* "nat" (or "1"): the only mode; peers come on top */
@@ -618,8 +667,16 @@ int net_backend_init(const char *mode)
 
     const char *peers = getenv("RECOMP_NET_PEERS");
     const char *port = getenv("RECOMP_NET_PORT");
-    if ((peers && *peers) || (port && *port)) {
+    const char *host = getenv("RECOMP_NET_HOST");
+    char self[32];
+    st.room = room_tag(getenv("RECOMP_NET_ROOM"));
+    if ((peers && *peers) || (port && *port) || (host && *host == '1')) {
         uint16_t p = (uint16_t)(port && *port ? atoi(port) : 3075);
+        if (host && *host == '1' && net_relay_start(p)) {
+            snprintf(self, sizeof self, "127.0.0.1:%u", p);
+            peers = self;
+            p = 0;                           /* the relay has the port */
+        }
         st.tunnel = udp_socket(p);
         char list[512];
         snprintf(list, sizeof list, "%s", peers ? peers : "");

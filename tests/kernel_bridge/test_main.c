@@ -229,7 +229,7 @@ static void check(int ok, const char *what, const char *detail)
 }
 
 /* Guest-side helpers for the checks after ordinal 173. */
-#define THUNK_SLOTS 23
+#define THUNK_SLOTS 26
 
 /* Calls the bridge in the thunk entry at entry_va with nargs stdcall arguments
  * and returns EAX. The lookup happens here, on every call: recomp_lookup_kernel
@@ -317,6 +317,10 @@ static VOID __stdcall native_system(PXBOX_START_ROUTINE start,PVOID context)
     native_system_start=start; native_system_context=context;
     InterlockedIncrement(&native_system_calls);
     start(context);
+}
+static DWORD WINAPI try_guest_lock(LPVOID lock)
+{
+    return xbox_RtlTryEnterCriticalSection((PRTL_CRITICAL_SECTION)lock);
 }
 static unsigned override_calls;
 static void test_bridge_override(void)
@@ -749,7 +753,8 @@ int main(int argc, char **argv)
      * checked at the end. */
     static const uint32_t ordinals[THUNK_SLOTS] = {
         173, 67, 203, 215, 187, 225, 61, 62, 59, 65, 72, 73,
-        60, 83, 81, 82, 86, 87, 74, 108, 84, 85, 159
+        60, 83, 81, 82, 86, 87, 74, 108, 84, 85, 159,
+        189, 243, 233
     };
     for (uint32_t i = 0; i < THUNK_SLOTS; i++)
         *(uint32_t *)(mem + THUNK_VA + 4 * i) = 0x80000000u | ordinals[i];
@@ -1497,6 +1502,59 @@ int main(int argc, char **argv)
             status = call_slot(mem, set_ev, 2, a);
             snprintf(detail, sizeof detail, "returned 0x%08X", status);
             check(status != 0, "untagged small value is refused", detail);
+        }
+
+        /* Initializing a lock frees it, also when this thread still holds it. */
+        {
+            PRTL_CRITICAL_SECTION lock = (PRTL_CRITICAL_SECTION)(mem + 0x40900);
+            DWORD taken = 9;
+            HANDLE t;
+            xbox_RtlInitializeCriticalSection(lock);
+            xbox_RtlEnterCriticalSection(lock);
+            xbox_RtlEnterCriticalSection(lock);
+            xbox_RtlInitializeCriticalSection(lock);
+            t = CreateThread(NULL, 0, try_guest_lock, lock, 0, NULL);
+            check(t && WaitForSingleObject(t, 5000) == WAIT_OBJECT_0 &&
+                  GetExitCodeThread(t, &taken) && taken == TRUE,
+                  "a lock initialized again is free", NULL);
+            if (t) CloseHandle(t);
+        }
+
+        /* A named event: opening it by name must reach the same object. A
+         * title's worker thread opens its stop event this way, and a handle to
+         * anything else leaves the thread that joins it waiting forever. */
+        {
+            const uint32_t create = THUNK_VA + 4 * 23, open = THUNK_VA + 4 * 24;
+            const uint32_t oa = 0x40800, h1 = 0x40840, h2 = 0x40844, h3 = 0x40848;
+            uint32_t oa_open[4] = { oa, 0, 0, h2 }, make[4] = { h1, oa, 0, 0 };
+            put_oa(mem, oa, 0x40810, 0x40820, "network.event");
+            *(uint32_t *)(mem + h2) = 0x1234;
+            check(call_slot(mem, open, 4, oa_open) == 0xC0000034u &&
+                  *(uint32_t *)(mem + h2) == 0, "an unknown name does not open", NULL);
+            check(call_slot(mem, create, 4, make) == 0, "a named event is created", NULL);
+            put_ansi(mem, 0x40810, 0x40820, "Network.Event");
+            check(call_slot(mem, open, 4, oa_open) == 0 &&
+                  *(uint32_t *)(mem + h2) != *(uint32_t *)(mem + h1),
+                  "a named event opens with its own handle", NULL);
+            make[0] = h3;
+            check(call_slot(mem, create, 4, make) == 0xC0000035u,
+                  "creating a taken name collides", NULL);
+            *(uint32_t *)(mem + oa + 8) = 0x80;
+            check(call_slot(mem, create, 4, make) == 0x40000000u,
+                  "OBJ_OPENIF opens the existing event", NULL);
+            a[0] = *(uint32_t *)(mem + h1);
+            check(call_slot(mem, close, 1, a) == 0, "the creator's handle closes", NULL);
+            a[0] = *(uint32_t *)(mem + h2); a[1] = 0x40700;
+            check(call_slot(mem, set_ev, 2, a) == 0, "the opened event is set", NULL);
+            a[0] = *(uint32_t *)(mem + h3); a[1] = 0; a[2] = 0x40700;
+            *(uint32_t *)(mem + 0x40700) = *(uint32_t *)(mem + 0x40704) = 0;
+            check(call_slot(mem, THUNK_VA + 4 * 25, 3, a) == 0,
+                  "and signals through the other handle", NULL);
+            check(call_slot(mem, close, 1, a) == 0, "third handle closes", NULL);
+            a[0] = *(uint32_t *)(mem + h2);
+            check(call_slot(mem, close, 1, a) == 0, "last handle closes", NULL);
+            check(call_slot(mem, open, 4, oa_open) == 0xC0000034u,
+                  "the name goes with its last handle", NULL);
         }
     }
 

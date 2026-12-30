@@ -34,7 +34,7 @@ static DWORD WINAPI pipe_thread(void *unused)
             1, 2048, 2048, 0, NULL);
         if (pipe == INVALID_HANDLE_VALUE) return 1;
         if (ConnectNamedPipe(pipe, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) {
-            char command[128] = {0}, reply[2048];
+            char command[128] = {0}, reply[8192];
             DWORD bytes;
             if (ReadFile(pipe, command, sizeof(command) - 1, &bytes, NULL)) {
                 command[bytes] = 0;
@@ -71,7 +71,7 @@ static int socket_path_init(const char *name)
  * Reply: the text, then the connection closes (the client reads to EOF). */
 static void serve_connection(int fd)
 {
-    char command[128] = {0}, reply[2048];
+    char command[128] = {0}, reply[8192];
     size_t used = 0, sent = 0, len;
     ssize_t got;
     /* A client that sends neither a newline nor a half-close must not hold the
